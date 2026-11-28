@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -218,5 +219,61 @@ func TestUsageLogDetail(t *testing.T) {
 	}
 	if resp := doReq(t, srv, http.MethodGet, "/api/admin/usage/logs/99999", nil, ""); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("不存在的记录应返回 404，实际 %d", resp.StatusCode)
+	}
+}
+
+// 失败来源：用量记录带 source（上游、网关、网络、客户端），按上游错误、本地错误筛选；成功和没有分类的老记录不带来源、
+// 也不在这两档里。
+func TestUsageFailureSource(t *testing.T) {
+	svc, st := newTestService(t)
+	srv := httptest.NewServer(svc.Router())
+	defer srv.Close()
+	now := time.Now().UnixMilli()
+	rec := func(status int, kind string) *store.UsageRecord {
+		r := &store.UsageRecord{RequestID: fmt.Sprintf("r-%d-%s", status, kind), RequestModel: "m", StatusCode: status, CreatedAt: now}
+		if kind != "" {
+			r.Detail = json.RawMessage(fmt.Sprintf(`{"error":{"kind":%q}}`, kind))
+		}
+		return r
+	}
+	if err := st.InsertUsage(context.Background(),
+		rec(200, ""), rec(429, "rate_limit"), rec(429, "request_rejected"), rec(400, "context_rejected"),
+		rec(503, "transport"), rec(499, "canceled"), rec(500, "")); err != nil {
+		t.Fatal(err)
+	}
+	type logs struct {
+		Records []struct {
+			RequestID string `json:"request_id"`
+			Source    string `json:"source"`
+		} `json:"records"`
+		Total int64 `json:"total"`
+	}
+	sources := func(status string) map[string]string {
+		var l logs
+		decode(t, doReq(t, srv, http.MethodGet, "/api/admin/usage/logs?status="+status, nil, ""), &l)
+		out := map[string]string{}
+		for _, r := range l.Records {
+			out[r.RequestID] = r.Source
+		}
+		return out
+	}
+	all := sources("")
+	want := map[string]string{
+		"r-200-": "", "r-429-rate_limit": "upstream", "r-429-request_rejected": "upstream", "r-400-context_rejected": "gateway",
+		"r-503-transport": "network", "r-499-canceled": "client", "r-500-": "",
+	}
+	for id, src := range want {
+		if got, ok := all[id]; !ok || got != src {
+			t.Fatalf("%s 的来源应为 %q，实际 %q（%v）", id, src, got, all)
+		}
+	}
+	if up := sources("upstream"); len(up) != 2 || up["r-429-rate_limit"] != "upstream" || up["r-429-request_rejected"] != "upstream" {
+		t.Fatalf("上游错误：%v", up)
+	}
+	if local := sources("local"); len(local) != 3 || local["r-400-context_rejected"] != "gateway" || local["r-499-canceled"] != "client" {
+		t.Fatalf("本地错误：%v", local)
+	}
+	if resp := doReq(t, srv, http.MethodGet, "/api/admin/usage/logs?status=weird", nil, ""); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("不认识的状态应返回 400：%d", resp.StatusCode)
 	}
 }

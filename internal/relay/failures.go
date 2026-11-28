@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/shiceai/agy2api/internal/antigravity"
@@ -31,6 +32,60 @@ const (
 	// （同时段别的请求在这些账号上照常成功）。也用作这时缩短后的冷却原因。
 	KindRequestRejected = "request_rejected"
 )
+
+// 失败来源：用量页给失败记录标出错误是谁给的，并按它筛选（上游错误、本地错误）。
+const (
+	SourceUpstream = "upstream" // 上游返回了错误
+	SourceGateway  = "gateway"  // 网关自己拦下或中止，没有发往上游（或不再等上游）
+	SourceNetwork  = "network"  // 连不上上游或代理
+	SourceClient   = "client"   // 客户端在拿到结果前断开
+)
+
+// failureSources 是各失败分类（用量详情的 error.kind）的来源。请求被拒算上游：是上游对多个账号都回了 429，
+// 网关只是据此不再换号；没有可用账号、流式空闲超时算网关：起因常在上游，但不再发、断开是网关按设置做的决定。
+var failureSources = map[string]string{
+	string(antigravity.KindUnauthorized):       SourceUpstream,
+	string(antigravity.KindTOSViolation):       SourceUpstream,
+	string(antigravity.KindValidationRequired): SourceUpstream,
+	string(antigravity.KindModelForbidden):     SourceUpstream,
+	string(antigravity.KindForbidden):          SourceUpstream,
+	string(antigravity.KindQuotaExhausted):     SourceUpstream,
+	string(antigravity.KindRateLimit):          SourceUpstream,
+	string(antigravity.KindModelCapacity):      SourceUpstream,
+	string(antigravity.KindServerError):        SourceUpstream,
+	string(antigravity.KindClientError):        SourceUpstream,
+	KindRequestRejected:                        SourceUpstream,
+	KindKeyQuota:                               SourceGateway,
+	KindModelNotAllowed:                        SourceGateway,
+	KindClientFiltered:                         SourceGateway,
+	KindContextRejected:                        SourceGateway,
+	KindPoolPaused:                             SourceGateway,
+	KindRemoteImage:                            SourceGateway,
+	KindModelNotFound:                          SourceGateway,
+	KindNoAccount:                              SourceGateway,
+	KindResponseTooLarge:                       SourceGateway,
+	KindStreamIdle:                             SourceGateway,
+	KindTransport:                              SourceNetwork,
+	KindProxy:                                  SourceNetwork,
+	KindCanceled:                               SourceClient,
+}
+
+// FailureSource 返回失败分类的来源（Source*），不认识的分类（老记录没有分类）返回空。
+func FailureSource(kind string) string {
+	return failureSources[kind]
+}
+
+// FailureKinds 返回来源是 sources 之一的失败分类，按字母排序。
+func FailureKinds(sources ...string) []string {
+	var out []string
+	for kind, src := range failureSources {
+		if slices.Contains(sources, src) {
+			out = append(out, kind)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 
 // 请求被拒的判定：同一请求在 rejectedAccounts 个不同账号上都遇到不带原因、不带恢复时间的 429，就不再换号，
 // 这些账号因这次请求进入的冷却缩短到 rejectedCooldown、也不计入连续限流（不让之后的冷却翻倍）。一条上游不接受的

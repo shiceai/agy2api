@@ -21,6 +21,7 @@ import type {
   Live,
   ModelInfo,
   ModelStat,
+  FailureSource,
   NotifyChannel,
   NotifyChannelType,
   NotifySettings,
@@ -273,7 +274,9 @@ function fakeRecord(at: number): UsageRecord {
   const stream = rand() < 0.7
   const ready = accounts.filter((a) => a.id <= 4)
   const first = ready[between(0, ready.length - 1)]
-  const outcome = weighted<'ok' | 'retry' | 'no_account' | 'client_error' | 'server_error'>([['ok', 88], ['retry', 6], ['no_account', 3], ['client_error', 2], ['server_error', 1]])
+  const outcome = weighted<'ok' | 'retry' | 'no_account' | 'client_error' | 'server_error' | 'canceled' | 'proxy'>([
+    ['ok', 86], ['retry', 6], ['no_account', 3], ['client_error', 2], ['server_error', 1], ['canceled', 1], ['proxy', 1],
+  ])
   const header = between(500, 2400)
   const total = stream ? header + between(1500, 22000) : header + between(200, 6000)
   const attempts: UsageAttempt[] = []
@@ -292,6 +295,14 @@ function fakeRecord(at: number): UsageRecord {
   } else if (outcome === 'no_account') {
     status = 429
     error = { kind: 'no_account', message: 'all accounts are cooling down for this model' }
+  } else if (outcome === 'canceled') {
+    status = 499
+    attempts.push(att(first, 0, 'canceled', { error: 'context canceled' }))
+    error = { kind: 'canceled', message: '客户端在拿到结果前断开' }
+  } else if (outcome === 'proxy') {
+    status = 503
+    attempts.push(att(first, 0, 'proxy', { error: 'proxyconnect tcp: dial tcp 192.0.2.10:1080: connect: connection refused' }))
+    error = { kind: 'proxy', message: 'proxyconnect tcp: dial tcp 192.0.2.10:1080: connect: connection refused' }
   } else if (outcome === 'client_error') {
     status = 400
     attempts.push(att(first, 400, 'client_error', { error: 'Request contains an invalid argument.' }))
@@ -441,10 +452,22 @@ function keyView(k: DemoKey): ApiKey {
     recent: { requests: recent.length, tokens: recent.reduce((s, r) => s + r.total_tokens, 0), cost_nanos: sumCost(recent) },
   }
 }
+// 失败分类的来源，同服务端 relay.failureSources（以服务端为准）。
+const gatewayKinds = ['key_quota', 'model_not_allowed', 'client_filtered', 'context_rejected', 'pool_paused', 'remote_image',
+  'model_not_found', 'no_account', 'response_too_large', 'stream_idle']
+function failureSource(r: UsageRecord): FailureSource | undefined {
+  const kind = r.status_code >= 200 && r.status_code < 300 ? '' : r.detail?.error?.kind
+  if (!kind) return undefined
+  if (gatewayKinds.includes(kind)) return 'gateway'
+  if (kind === 'transport' || kind === 'proxy') return 'network'
+  if (kind === 'canceled') return 'client'
+  return 'upstream'
+}
+
 function logView(r: UsageRecord): UsageLog {
   const a = accounts.find((x) => x.id === r.account_id)
   const k = keys.find((x) => x.id === r.api_key_id)
-  return { ...r, account_email: a?.email ?? '', api_key_name: k?.name ?? '', api_key_prefix: k?.prefix ?? '' }
+  return { ...r, account_email: a?.email ?? '', api_key_name: k?.name ?? '', api_key_prefix: k?.prefix ?? '', source: failureSource(r) }
 }
 
 // 新号预热与请求节奏的设置（接口在下面"设置"一节）。放在这里是因为加载时 tickLive 就要用。
@@ -871,7 +894,22 @@ on('GET', '/usage/logs', (_m, q) => {
   const keyId = Number(q.get('api_key_id')) || 0
   const list = usage
     .filter((r) => r.created_at >= since)
-    .filter((r) => !status || (status === 'success') === (r.status_code >= 200 && r.status_code < 300))
+    .filter((r) => {
+      const ok = r.status_code >= 200 && r.status_code < 300
+      const src = failureSource(r)
+      switch (status) {
+        case 'success':
+          return ok
+        case 'error':
+          return !ok
+        case 'upstream':
+          return src === 'upstream'
+        case 'local':
+          return !!src && src !== 'upstream'
+        default:
+          return true
+      }
+    })
     .filter((r) => !stream || (stream === 'stream') === r.stream)
     .filter((r) => !protocol || r.protocol === protocol)
     .filter((r) => !requestId || r.request_id.startsWith(requestId))

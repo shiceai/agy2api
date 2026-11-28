@@ -5,7 +5,7 @@ import { api, ApiError, type UsageLog, type UsageRequestSummary } from '@/api/cl
 import { copyText } from '@/lib/clipboard'
 import { toastError } from '@/lib/toast'
 import { fmtBytes, fmtDuration, fmtNum, fmtSpan, fmtTime } from '@/lib/utils'
-import { affinityText, PROBE_KEY_ID, PROBE_KEY_LABEL, rateOf, reasoningClass, reasoningText, resultLabel } from '@/lib/usage'
+import { affinityText, PROBE_KEY_ID, PROBE_KEY_LABEL, rateOf, reasoningClass, reasoningText, resultLabel, sourceHints } from '@/lib/usage'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -235,6 +235,7 @@ async function downloadBody() {
           <AlertTitle class="flex flex-wrap items-baseline gap-x-2">
             {{ resultLabel(record.detail.error.kind) }}
             <span v-if="record.detail.error.reason" class="font-mono text-xs font-normal">{{ record.detail.error.reason }}</span>
+            <span v-if="record.source" class="text-xs font-normal opacity-80">{{ sourceHints[record.source] }}</span>
           </AlertTitle>
           <AlertDescription class="wrap-anywhere">{{ record.detail.error.message || '上游没有给出说明' }}</AlertDescription>
         </Alert>

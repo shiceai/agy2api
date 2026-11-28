@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shiceai/agy2api/internal/relay"
 	"github.com/shiceai/agy2api/internal/store"
 )
 
@@ -46,8 +48,15 @@ func (s *Service) adminUsageLogs(w http.ResponseWriter, r *http.Request) {
 		RequestID: strings.TrimSpace(q.Get("request_id")),
 		Protocol:  q.Get("protocol"),
 	}
-	if f.Status != "" && f.Status != "success" && f.Status != "error" {
-		adminError(w, http.StatusBadRequest, "status must be success or error")
+	// upstream、local 是按失败来源细分的错误：上游返回的错误，本地（网关拦截、连不上上游、客户端断开）的错误。
+	switch f.Status {
+	case "", "success", "error":
+	case "upstream":
+		f.Status, f.ErrorKinds = "error", relay.FailureKinds(relay.SourceUpstream)
+	case "local":
+		f.Status, f.ErrorKinds = "error", relay.FailureKinds(relay.SourceGateway, relay.SourceNetwork, relay.SourceClient)
+	default:
+		adminError(w, http.StatusBadRequest, "status must be success, error, upstream or local")
 		return
 	}
 	switch f.Protocol {
@@ -82,7 +91,25 @@ func (s *Service) adminUsageLogs(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	for _, l := range logs {
+		fillFailureSource(l)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"records": logs, "total": total})
+}
+
+// fillFailureSource 按用量详情里的失败分类填失败来源（成功的、没有分类的老记录不填）。
+func fillFailureSource(l *store.UsageLog) {
+	if len(l.Detail) == 0 || (l.StatusCode >= 200 && l.StatusCode < 300) {
+		return
+	}
+	var d struct {
+		Error *struct {
+			Kind string `json:"kind"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(l.Detail, &d) == nil && d.Error != nil {
+		l.Source = relay.FailureSource(d.Error.Kind)
+	}
 }
 
 // adminUsageLog 返回一条用量记录的完整信息（详情弹窗用）。
@@ -100,5 +127,6 @@ func (s *Service) adminUsageLog(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	fillFailureSource(l)
 	writeJSON(w, http.StatusOK, map[string]any{"record": l})
 }

@@ -235,6 +235,8 @@ type UsageFilter struct {
 	RequestID string
 	// Protocol 是入站接口（ProtocolGemini 等），空为不限。
 	Protocol string
+	// ErrorKinds 非空时只要失败分类（用量详情的 error.kind）在其中的记录；没有分类的老记录不算。
+	ErrorKinds []string
 }
 
 func (f UsageFilter) where() (string, []any) {
@@ -276,6 +278,14 @@ func (f UsageFilter) where() (string, []any) {
 		conds = append(conds, "u.request_id = ?")
 		args = append(args, f.RequestID)
 	}
+	if len(f.ErrorKinds) > 0 {
+		// 老记录的 detail_json 是空字符串，json_extract 会因 JSON 不合法报错，先用 json_valid 挡住。
+		conds = append(conds, "(CASE WHEN json_valid(u.detail_json) THEN json_extract(u.detail_json, '$.error.kind') END) IN (?"+
+			strings.Repeat(",?", len(f.ErrorKinds)-1)+")")
+		for _, k := range f.ErrorKinds {
+			args = append(args, k)
+		}
+	}
 	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
@@ -285,6 +295,8 @@ type UsageLog struct {
 	AccountEmail string `json:"account_email"`
 	APIKeyName   string `json:"api_key_name"`
 	APIKeyPrefix string `json:"api_key_prefix"`
+	// Source 是失败来源（上游、网关、网络、客户端），由服务层按失败分类填；成功和没有分类的老记录为空。
+	Source string `json:"source,omitempty"`
 }
 
 // UsageLogs 按条件分页查用量记录，按 id 倒序，返回当页记录和符合条件的总数。

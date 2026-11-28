@@ -96,7 +96,8 @@ interface DimFilter {
   value: string // 模型名；账号、密钥为空
   label: string
 }
-const status = ref<'all' | 'success' | 'error'>('all')
+// 状态：错误按来源分两档，上游错误（上游返回的）和本地错误（网关拦截或中止、连不上上游、客户端断开）。
+const status = ref<'all' | 'success' | 'upstream' | 'local'>('all')
 const stream = ref<'all' | 'stream' | 'sync'>('all')
 const protocol = ref<'all' | 'gemini' | 'anthropic' | 'openai' | 'openai_responses'>('all')
 const dimFilters = ref<Partial<Record<Dimension, DimFilter>>>({})
@@ -286,7 +287,12 @@ function setPageSize(v: unknown) {
 
 const clickable = 'cursor-pointer decoration-dotted underline-offset-2 hover:underline'
 const dimLabels: Record<Dimension, string> = { model: '模型', account: '账号', apiKey: '密钥' }
-const statusOptions = [{ value: 'all', label: '全部' }, { value: 'success', label: '成功' }, { value: 'error', label: '错误' }] as const
+const statusOptions = [
+  { value: 'all', label: '全部' },
+  { value: 'success', label: '成功' },
+  { value: 'upstream', label: '上游错误' },
+  { value: 'local', label: '本地错误' },
+] as const
 const streamOptions = [{ value: 'all', label: '全部' }, { value: 'stream', label: '流式' }, { value: 'sync', label: '非流式' }] as const
 const protocolLabels: Record<string, string> = { gemini: 'Gemini', anthropic: 'Anthropic', openai: 'OpenAI', openai_responses: 'OpenAI Responses' }
 const protocolOptions = [

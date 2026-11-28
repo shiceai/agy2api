@@ -489,7 +489,10 @@ export interface UsageLog extends UsageRecord {
   account_email: string
   api_key_name: string
   api_key_prefix: string
+  // source 是失败来源：上游返回错误、网关拦截或中止、连不上上游、客户端断开；成功和没有分类的老记录没有。
+  source?: FailureSource
 }
+export type FailureSource = 'upstream' | 'gateway' | 'network' | 'client'
 // HourlyUsage 是一个小时的用量；start 是这一小时的起点（UTC 整点，Unix 毫秒），errors 是非 2xx 请求数。
 export interface HourlyUsage {
   start: number

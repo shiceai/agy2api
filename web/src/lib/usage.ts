@@ -1,4 +1,4 @@
-import type { UsageAffinity, UsageRecord } from '@/api/client'
+import type { FailureSource, UsageAffinity, UsageRecord } from '@/api/client'
 
 // 用量和冷却里的结果分类对应的中文名：后端 antigravity.ErrorKind（上游错误），加上 success、transport，
 // 以及没拿到上游响应的失败（relay 的 Kind* 常量）和流式中途断开。
@@ -28,6 +28,15 @@ export const resultLabels: Record<string, string> = {
   request_rejected: '请求被拒',
   context_rejected: '上下文已被拒',
   pool_paused: '号池暂停',
+}
+
+// 失败来源：状态列在状态码前标出错误是谁给的（label），悬停说明里写全（hint）。
+export const sourceLabels: Record<FailureSource, string> = { upstream: '上游', gateway: '网关', network: '网络', client: '客户端' }
+export const sourceHints: Record<FailureSource, string> = {
+  upstream: '上游返回错误',
+  gateway: '网关拦截或中止',
+  network: '连不上上游',
+  client: '客户端在拿到结果前断开',
 }
 
 export function resultLabel(kind: string): string {

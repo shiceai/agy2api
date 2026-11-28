@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,5 +113,36 @@ func TestResponseTooLargeNotRetried(t *testing.T) {
 	}
 	if len(d.Attempts) != 1 || d.Attempts[0].Status != http.StatusOK || d.Attempts[0].Result != KindResponseTooLarge {
 		t.Fatalf("应只有一次尝试，上游 200、结果为响应过大：%+v", d.Attempts)
+	}
+}
+
+// 每个失败分类都有来源（新加分类时要在 failureSources 里归类），上游错误和本地错误不重叠。
+func TestFailureSources(t *testing.T) {
+	kinds := []string{
+		string(antigravity.KindUnauthorized), string(antigravity.KindTOSViolation), string(antigravity.KindValidationRequired),
+		string(antigravity.KindModelForbidden), string(antigravity.KindForbidden), string(antigravity.KindQuotaExhausted),
+		string(antigravity.KindRateLimit), string(antigravity.KindModelCapacity), string(antigravity.KindServerError),
+		string(antigravity.KindClientError),
+		KindNoAccount, KindModelNotFound, KindCanceled, KindTransport, KindProxy, KindKeyQuota, KindModelNotAllowed,
+		KindClientFiltered, KindRemoteImage, KindResponseTooLarge, KindRequestRejected, KindPoolPaused, KindContextRejected,
+		KindStreamIdle,
+	}
+	for _, k := range kinds {
+		if FailureSource(k) == "" {
+			t.Errorf("失败分类 %s 没有来源", k)
+		}
+	}
+	if FailureSource("") != "" || FailureSource("nope") != "" {
+		t.Fatal("不认识的分类不应有来源")
+	}
+	up := FailureKinds(SourceUpstream)
+	local := FailureKinds(SourceGateway, SourceNetwork, SourceClient)
+	if len(up)+len(local) != len(kinds) {
+		t.Fatalf("上游 %d + 本地 %d 应等于全部 %d", len(up), len(local), len(kinds))
+	}
+	for _, k := range up {
+		if slices.Contains(local, k) {
+			t.Fatalf("%s 同时在上游和本地里", k)
+		}
 	}
 }

@@ -53,8 +53,9 @@ APIs (Claude Code, Codex, the OpenAI SDK and others connect directly), and comes
   for a while after an account is banned for terms of service violations
 - **Egress proxies**: bind each account to a fixed egress proxy (http, https, socks5)
 - **API keys**: expiry, token limits, allowed models
-- **Usage and cost**: per-call details, cost estimated from official API prices; failed requests carry a request summary and
-  the raw upstream error, and can optionally keep the request body for troubleshooting; conversations the upstream
+- **Usage and cost**: per-call details, cost estimated from official API prices; failed requests show whether the error
+  came from the upstream or the gateway itself, carry a request summary and the raw upstream error, and can optionally
+  keep the request body for troubleshooting; conversations the upstream
   rejected are blocked locally afterwards
 - **Alerts**: banned accounts, revoked refresh tokens, no available account, pool pauses and more go to a generic webhook,
   DingTalk, Feishu, WeCom or Telegram
