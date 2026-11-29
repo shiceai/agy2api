@@ -2,6 +2,18 @@
 
 每个版本的说明也会作为 GitHub Release 的正文发布。版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## v1.18.1 - 2026-11-29
+
+修复一键安装（systemd）的运维页读不到主机指标的问题。
+
+### 修复
+
+- **一键安装（systemd）时运维页的主机 CPU、内存和负载不再显示"不可用"。**
+
+### 升级说明
+
+- **已用一键安装（systemd）部署的，要再运行一次安装命令才能看到主机指标。** 在线升级只更换程序，不更新服务文件；按 `docs/deploy.md` 手动部署 systemd 的，删掉服务文件中的 `ProcSubset=pid` 后执行 `systemctl daemon-reload && systemctl restart agy2api`。
+
 ## v1.18.0 - 2026-11-29
 
 新增运维页，集中查看体检结果、后台任务和资源占用；磁盘空间不足时发通知。
