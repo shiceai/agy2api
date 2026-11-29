@@ -58,11 +58,11 @@ type Service struct {
 	stopOnce sync.Once
 	// purging 表示正在清理用量记录（后台和手动不同时跑）。
 	purging atomic.Bool
-	// tasks 记各后台任务的运行情况，sampler 定时采样进程和主机指标，storage 缓存各表占用（运维页，见 ops.go）。
-	tasks     *ops.Tasks
-	sampler   *ops.Sampler
-	storage   storageStats
-	startedAt time.Time
+	// tasks 记各后台任务的运行情况，sampler 定时采样进程和主机指标，usageCount 缓存用量记录条数（运维页，见 ops.go）。
+	tasks      *ops.Tasks
+	sampler    *ops.Sampler
+	usageCount usageCountCache
+	startedAt  time.Time
 }
 
 // NewService 构造服务，从库加载号池、API Key 缓存、价格和设置，启动后台额度刷新、价格同步、代理出口检测、新版本检查

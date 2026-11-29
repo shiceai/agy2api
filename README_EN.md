@@ -61,7 +61,7 @@ APIs (Claude Code, Codex, the OpenAI SDK and others connect directly), and comes
   generic webhook, DingTalk, Feishu, WeCom or Telegram
 - **Operations**: a health check that points out what needs attention (such as ban protection turned on with no
   notification channel), background task results, process and host metrics with a one-hour trend, and disk and
-  per-table database usage
+  database usage
 - **Admin console**: works on desktop and mobile, light and dark themes; brute-force protection for the admin password,
   IP allowlist (the interface is in Chinese)
 - **Online upgrade**: upgrade to a new release from the admin console in one click; Docker containers keep the new

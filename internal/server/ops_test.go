@@ -3,9 +3,12 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/shiceai/agy2api/internal/ops"
+	"github.com/shiceai/agy2api/internal/upgrade"
 )
 
 func TestDiskLevel(t *testing.T) {
@@ -46,7 +49,8 @@ type opsStatusResp struct {
 			Cores      float64 `json:"cores"`
 		} `json:"process"`
 	} `json:"metrics"`
-	History []ops.Point `json:"history"`
+	Storage opsStorageView `json:"storage"`
+	History []ops.Point    `json:"history"`
 }
 
 func checkByID(checks []opsCheck, id string) opsCheck {
@@ -58,7 +62,7 @@ func checkByID(checks []opsCheck, id string) opsCheck {
 	return opsCheck{}
 }
 
-// 运维页：体检、服务和指标、存储、后台任务。
+// 运维页：体检、服务、存储和指标、后台任务。
 func TestOpsAdmin(t *testing.T) {
 	svc, _ := newTestService(t)
 	srv := httptest.NewServer(svc.Router())
@@ -99,17 +103,20 @@ func TestOpsAdmin(t *testing.T) {
 		t.Fatalf("accounts after import: %+v", c)
 	}
 
-	var storage opsStorageView
-	decode(t, doReq(t, srv, http.MethodGet, "/api/admin/ops/storage", nil, ""), &storage)
-	var hasDB, hasAccounts bool
-	for _, f := range storage.Files {
-		hasDB = hasDB || (f.Name == "agy2api.db" && f.Bytes > 0)
+	// 存储：库文件大小、用量记录条数、保留设置、升级备份的合计、密钥在数据目录里（测试没配密钥环境变量）。
+	if s := st.Storage; s.DBBytes == 0 || s.UsageRecords != 0 || !s.Retention.Enabled || s.Retention.Days != 90 || s.BackupBytes != 0 || !s.KeyFile {
+		t.Fatalf("storage: %+v", s)
 	}
-	for _, tb := range storage.Tables {
-		hasAccounts = hasAccounts || (tb.Name == "accounts" && tb.Rows == 1)
+	backups := upgrade.BackupDir(svc.cfg.DataDir)
+	if err := os.MkdirAll(backups, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if !hasDB || !hasAccounts || storage.Pages.PageSize == 0 || storage.TablesAt == 0 || !storage.Retention.Enabled {
-		t.Fatalf("storage: %+v", storage)
+	if err := os.WriteFile(filepath.Join(backups, "agy2api-before-v1.0.0.db"), make([]byte, 1234), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decode(t, doReq(t, srv, http.MethodGet, "/api/admin/ops/status", nil, ""), &st)
+	if st.Storage.BackupBytes != 1234 {
+		t.Fatalf("backup bytes: %+v", st.Storage)
 	}
 
 	var tasks struct {

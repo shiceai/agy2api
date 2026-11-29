@@ -1,12 +1,12 @@
 import type { RouteLocationRaw } from 'vue-router'
-import type { OpsCheck, OpsCheckLevel } from '@/api/client'
+import type { OpsCheck, OpsCheckLevel, OpsDisk } from '@/api/client'
 
-// 运维页的文案：体检项、后台任务、数据目录里的文件。接口只给 id，名称和链接在这里，演示站和正式站共用。
+// 运维页的文案：体检项、后台任务。接口只给 id，名称和链接在这里，演示站和正式站共用。
 
 // 体检项：名称和"去处理"的链接（没有链接的不显示）。
 export const opsChecks: Record<string, { label: string; to?: RouteLocationRaw }> = {
   database: { label: '数据库' },
-  disk: { label: '磁盘空间', to: { path: '/ops', query: { tab: 'storage' } } },
+  disk: { label: '磁盘空间' },
   accounts: { label: '账号', to: '/accounts' },
   pool_pause: { label: '号池暂停', to: '/' },
   proxies: { label: '代理', to: '/proxies' },
@@ -35,29 +35,12 @@ export const opsTasks: Record<string, { label: string; description: string; to?:
   hub_version: { label: '官方版本检查', description: '刷新 UA 构建表，查官方客户端版本' },
 }
 
-// 数据目录里认识的文件和目录。
-export const dataFiles: Record<string, string> = {
-  'agy2api.db': '数据库',
-  'agy2api.db-wal': '数据库预写日志（WAL）',
-  'agy2api.db-shm': 'WAL 索引',
-  'agy2api.key': '加密密钥',
-  backups: '升级前的数据库备份',
-  upgrade: '在线升级的程序',
-}
-
-// 数据库里认识的表。
-export const dbTables: Record<string, string> = {
-  usage_records: '用量记录',
-  request_bodies: '失败请求的正文',
-  accounts: '账号',
-  account_cooldowns: '账号冷却',
-  api_keys: '密钥',
-  proxies: '代理',
-  model_prices: '模型价格',
-  rejected_contexts: '被拒上下文',
-  notify_channels: '通知渠道',
-  settings: '设置',
-  schema_migrations: '迁移记录',
+// diskColor 是磁盘用量条的颜色，阈值和服务端体检一样：剩余不到 2% 或 200 MB 红，不到 10% 或 1 GB 黄，其余蓝。
+export function diskColor(d: OpsDisk): string {
+  const ratio = d.total > 0 ? d.avail / d.total : 1
+  if (ratio < 0.02 || d.avail < 200 * 2 ** 20) return 'var(--chart-failure)'
+  if (ratio < 0.1 || d.avail < 2 ** 30) return 'var(--chart-warning)'
+  return 'var(--chart-success)'
 }
 
 export const deploymentText: Record<string, string> = { docker: 'Docker', systemd: 'systemd', binary: '直接运行' }

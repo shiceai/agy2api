@@ -512,5 +512,5 @@ func detectDeployment() string {
 
 // backupPath 是升级到 version 之前的数据库备份。
 func backupPath(dataDir, version string) string {
-	return filepath.Join(dataDir, backupDir, "agy2api-before-"+version+".db")
+	return filepath.Join(BackupDir(dataDir), "agy2api-before-"+version+".db")
 }

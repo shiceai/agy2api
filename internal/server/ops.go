@@ -19,9 +19,10 @@ import (
 	"github.com/shiceai/agy2api/internal/notify"
 	"github.com/shiceai/agy2api/internal/ops"
 	"github.com/shiceai/agy2api/internal/store"
+	"github.com/shiceai/agy2api/internal/upgrade"
 )
 
-// 运维页：体检（逐项检查给结论）、服务和进程、主机指标、存储占用、后台任务。只在管理端打开运维页时读，
+// 运维页：体检（逐项检查给结论）、服务和存储、进程和主机指标、后台任务。只在管理端打开运维页时读，
 // 不碰请求的热路径；指标由后台每 opsSampleInterval 采样一次，最近一小时留在内存里。
 
 // 后台任务的名称，也是运维页任务列表的顺序。
@@ -68,10 +69,8 @@ const (
 	// 这段时间内有用量写入失败时体检给警告（之后又写成功了也提示）。
 	usageFailWindow = 24 * time.Hour
 
-	// 存储页的表统计要扫一遍库文件，缓存 storageStatsMaxAge；手动刷新 storageRefreshMin 内不重复扫。
-	storageStatsMaxAge = 5 * time.Minute
-	storageRefreshMin  = 10 * time.Second
-	storageStatsLimit  = 30 * time.Second
+	// 状态页的用量记录条数缓存这么久。
+	usageCountMaxAge = time.Minute
 )
 
 // 体检结论：正常、提示（不影响服务，知道一下）、警告、错误。
@@ -392,16 +391,30 @@ type opsServiceView struct {
 	GOMAXPROCS  int      `json:"gomaxprocs"`
 }
 
+// opsStorageView 是状态页"存储"卡片的数据。磁盘容量在 Metrics.Disk。
+type opsStorageView struct {
+	// DBBytes 是数据库文件（含预写日志）的大小。
+	DBBytes      int64             `json:"db_bytes"`
+	UsageRecords int64             `json:"usage_records"`
+	Retention    retentionSettings `json:"retention"`
+	// BackupBytes 是升级前数据库备份的合计大小，没有备份时为 0。
+	BackupBytes int64 `json:"backup_bytes"`
+	// KeyFile 为真表示加密密钥是数据目录里的 agy2api.key（没配 AGY2API_ENCRYPTION_KEY），备份时要一起保管。
+	KeyFile bool `json:"key_file"`
+}
+
 // opsStatusView 是运维页"状态"标签的数据。
 type opsStatusView struct {
 	Checks           []opsCheck     `json:"checks"`
 	Service          opsServiceView `json:"service"`
+	Storage          opsStorageView `json:"storage"`
 	Metrics          ops.Snapshot   `json:"metrics"`
 	History          []ops.Point    `json:"history"`
 	SampleIntervalMs int64          `json:"sample_interval_ms"`
 }
 
 func (s *Service) adminOpsStatus(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	up := s.upgrade.View()
 	dir, err := filepath.Abs(s.cfg.DataDir)
 	if err != nil {
@@ -409,11 +422,15 @@ func (s *Service) adminOpsStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, history := s.sampler.Latest()
 	writeJSON(w, http.StatusOK, opsStatusView{
-		Checks: s.opsChecks(r.Context()),
+		Checks: s.opsChecks(ctx),
 		Service: opsServiceView{
 			Version: up.Version, BaseVersion: up.BaseVersion, Deployment: up.Deployment,
 			StartedAt: s.startedAt.UnixMilli(), GoVersion: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH,
 			PID: os.Getpid(), DataDir: dir, Addrs: s.cfg.Addrs, GOMAXPROCS: runtime.GOMAXPROCS(0),
+		},
+		Storage: opsStorageView{
+			DBBytes: s.dbBytes(), UsageRecords: s.usageRecords(ctx), Retention: s.retentionSettings(ctx),
+			BackupBytes: dirBytes(upgrade.BackupDir(s.cfg.DataDir)), KeyFile: s.cfg.EncryptionKey == "",
 		},
 		Metrics:          snap,
 		History:          history,
@@ -426,103 +443,43 @@ func (s *Service) adminOpsChecks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"checks": s.opsChecks(r.Context())})
 }
 
-// opsFile 是数据目录里的一项：文件给大小，子目录（升级备份、在线升级的程序）给里面文件的合计。
-type opsFile struct {
-	Name  string `json:"name"`
-	Dir   bool   `json:"dir"`
-	Bytes int64  `json:"bytes"`
-	Files int    `json:"files,omitempty"`
-	MTime int64  `json:"mtime"`
+// usageCountCache 缓存用量记录条数：要数一遍表，状态页每 15 秒刷新一次，不必每次都数。
+type usageCountCache struct {
+	mu sync.Mutex
+	at time.Time
+	n  int64
 }
 
-// opsStorageView 是运维页"存储"标签的数据。
-type opsStorageView struct {
-	Disk      *ops.Disk         `json:"disk"`
-	Files     []opsFile         `json:"files"`
-	Pages     store.PageStats   `json:"pages"`
-	Tables    []store.TableStat `json:"tables"`
-	TablesAt  int64             `json:"tables_at"`
-	Retention retentionSettings `json:"retention"`
-}
-
-// storageStats 缓存表统计（要扫一遍库文件）。
-type storageStats struct {
-	mu     sync.Mutex
-	at     time.Time
-	tables []store.TableStat
-}
-
-// tableStats 返回表统计：缓存超过 storageStatsMaxAge，或要求刷新且距上次超过 storageRefreshMin 时重新扫。
-func (s *Service) tableStats(ctx context.Context, refresh bool) ([]store.TableStat, time.Time, error) {
-	c := &s.storage
+// usageRecords 返回用量记录条数，缓存 usageCountMaxAge；读失败时返回上次的值。
+func (s *Service) usageRecords(ctx context.Context) int64 {
+	c := &s.usageCount
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	age := time.Since(c.at)
-	if c.tables != nil && age < storageStatsMaxAge && (!refresh || age < storageRefreshMin) {
-		return c.tables, c.at, nil
+	if !c.at.IsZero() && time.Since(c.at) < usageCountMaxAge {
+		return c.n
 	}
-	ctx, cancel := context.WithTimeout(ctx, storageStatsLimit)
-	defer cancel()
-	tables, err := s.store.TableStats(ctx)
+	st, err := s.store.UsageStorageStats(ctx, 0)
 	if err != nil {
-		return nil, time.Time{}, err
+		slog.WarnContext(ctx, "统计用量记录条数失败", "err", err)
+		return c.n
 	}
-	c.tables, c.at = tables, time.Now()
-	return c.tables, c.at, nil
+	c.n, c.at = st.Records, time.Now()
+	return c.n
 }
 
-// dataDirFiles 列出数据目录第一层：文件给大小，子目录给里面所有文件的合计。
-func dataDirFiles(dir string) ([]opsFile, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]opsFile, 0, len(entries))
-	for _, e := range entries {
-		info, err := e.Info()
-		if err != nil {
-			continue
+// dirBytes 是目录里所有文件的合计大小，目录不存在时为 0。
+func dirBytes(dir string) int64 {
+	var n int64
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
 		}
-		f := opsFile{Name: e.Name(), Dir: e.IsDir(), MTime: info.ModTime().UnixMilli()}
-		if e.IsDir() {
-			_ = filepath.WalkDir(filepath.Join(dir, e.Name()), func(_ string, d os.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					return nil
-				}
-				if fi, err := d.Info(); err == nil {
-					f.Bytes += fi.Size()
-					f.Files++
-				}
-				return nil
-			})
-		} else {
-			f.Bytes = info.Size()
+		if fi, err := d.Info(); err == nil {
+			n += fi.Size()
 		}
-		out = append(out, f)
-	}
-	return out, nil
-}
-
-func (s *Service) adminOpsStorage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	files, err := dataDirFiles(s.cfg.DataDir)
-	if err != nil {
-		adminError(w, http.StatusInternalServerError, "读取数据目录失败："+err.Error())
-		return
-	}
-	pages, err := s.store.Pages(ctx)
-	if err != nil {
-		adminError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	tables, at, err := s.tableStats(ctx, r.URL.Query().Get("refresh") == "1")
-	if err != nil {
-		adminError(w, http.StatusInternalServerError, "统计各表占用失败："+err.Error())
-		return
-	}
-	disk := s.sampler.LatestDisk()
-	writeJSON(w, http.StatusOK, opsStorageView{Disk: disk, Files: files, Pages: pages, Tables: tables, TablesAt: at.UnixMilli(),
-		Retention: s.retentionSettings(ctx)})
+		return nil
+	})
+	return n
 }
 
 func (s *Service) adminOpsTasks(w http.ResponseWriter, _ *http.Request) {

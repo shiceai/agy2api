@@ -46,6 +46,9 @@ type State struct {
 
 func upgradeDir(dataDir string) string { return filepath.Join(dataDir, dirName) }
 
+// BackupDir 是升级前的数据库备份所在的目录（数据目录下），运维页统计它的大小。
+func BackupDir(dataDir string) string { return filepath.Join(dataDir, backupDir) }
+
 // readState 读记录，没有时返回 nil。
 func readState(dir string) (*State, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, stateName))

@@ -29,7 +29,6 @@ import type {
   OpsCheck,
   OpsPoint,
   OpsStatus,
-  OpsStorage,
   OpsTask,
   Overview,
   PriceEntry,
@@ -1167,36 +1166,10 @@ on('GET', '/ops/status', (): OpsStatus => {
       limits: { mem_limit: 2 ** 30, mem_used: p.mem + 40 * 2 ** 20, cpu_limit: null },
       disk: demoDisk(),
     },
+    // 数据库大小和设置页"数据"的用量记录卡片一致。
+    storage: { db_bytes: retentionView().db_bytes, usage_records: usage.length, retention: { ...retention }, backup_bytes: 1_510_400, key_file: true },
     history,
     sample_interval_ms: SAMPLE,
-  }
-})
-on('GET', '/ops/storage', (): OpsStorage => {
-  const usageBytes = 1_200_000 + usage.length * 900
-  return {
-    disk: demoDisk(),
-    files: [
-      { name: 'agy2api.db', dir: false, bytes: usageBytes + 600_000, mtime: Date.now() - 2 * MIN },
-      { name: 'agy2api.db-wal', dir: false, bytes: 4_120_032, mtime: Date.now() - 10_000 },
-      { name: 'agy2api.db-shm', dir: false, bytes: 32_768, mtime: Date.now() - 10_000 },
-      { name: 'agy2api.key', dir: false, bytes: 44, mtime: start - 9 * DAY },
-      { name: 'backups', dir: true, bytes: 1_510_400, files: 1, mtime: start - 3 * DAY },
-    ],
-    pages: { page_size: 4096, page_count: Math.round((usageBytes + 600_000) / 4096), free_pages: 37 },
-    tables: [
-      { name: 'usage_records', rows: usage.length, bytes: usageBytes, index_bytes: Math.round(usageBytes * 0.18) },
-      { name: 'model_prices', rows: catalog.prices.models.length, bytes: 98_304, index_bytes: 8192 },
-      { name: 'accounts', rows: accounts.length, bytes: 61_440, index_bytes: 8192 },
-      { name: 'account_cooldowns', rows: 3, bytes: 4096, index_bytes: 4096 },
-      { name: 'rejected_contexts', rows: rejectedContexts.length, bytes: 4096, index_bytes: 4096 },
-      { name: 'api_keys', rows: keys.length, bytes: 4096, index_bytes: 8192 },
-      { name: 'proxies', rows: proxies.length, bytes: 4096, index_bytes: 0 },
-      { name: 'settings', rows: 24, bytes: 8192, index_bytes: 4096 },
-      { name: 'notify_channels', rows: notifyChannels.length, bytes: 4096, index_bytes: 0 },
-      { name: 'schema_migrations', rows: 31, bytes: 4096, index_bytes: 4096 },
-    ],
-    tables_at: Date.now(),
-    retention: { ...retention },
   }
 })
 const task = (t: Partial<OpsTask> & Pick<OpsTask, 'name' | 'interval_ms'>): OpsTask => ({

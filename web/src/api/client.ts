@@ -898,35 +898,24 @@ export interface OpsService {
   addrs: string[]
   gomaxprocs: number
 }
+// OpsStorage 是状态页"存储"卡片的数据：数据库文件（含预写日志）、用量记录条数和保留设置、升级前备份的合计（没有为 0）、
+// 加密密钥是不是数据目录里的 agy2api.key（否则来自环境变量）。磁盘容量在 metrics.disk。
+export interface OpsStorage {
+  db_bytes: number
+  usage_records: number
+  retention: RetentionSettings
+  backup_bytes: number
+  key_file: boolean
+}
 export interface OpsStatus {
   checks: OpsCheck[]
   service: OpsService
+  storage: OpsStorage
   metrics: OpsMetrics
   history: OpsPoint[]
   sample_interval_ms: number
 }
-// OpsFile 是数据目录第一层的一项：子目录给里面文件的合计。
-export interface OpsFile {
-  name: string
-  dir: boolean
-  bytes: number
-  files?: number
-  mtime: number
-}
-export interface OpsTable {
-  name: string
-  rows: number
-  bytes: number
-  index_bytes: number
-}
-export interface OpsStorage {
-  disk: OpsDisk | null
-  files: OpsFile[]
-  pages: { page_size: number; page_count: number; free_pages: number }
-  tables: OpsTable[]
-  tables_at: number
-  retention: RetentionSettings
-}
+
 // OpsTask 是一个后台任务的运行情况（启动以来，只在内存里）。时间是 Unix 毫秒，没有时为 0。
 export interface OpsTask {
   name: string

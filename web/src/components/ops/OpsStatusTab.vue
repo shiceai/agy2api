@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { Clock, Cpu, HardDrive, MemoryStick, RefreshCw, Server, Gauge } from '@lucide/vue'
 import { api, errorMessage, type OpsStatus } from '@/api/client'
-import { deploymentText, fmtPercent, problems } from '@/lib/ops'
+import { deploymentText, diskColor, fmtPercent, problems } from '@/lib/ops'
 import { useAutoRefresh } from '@/lib/refresh'
 import { fmtBytes, fmtNum, fmtShortTime, fmtSpan, fmtTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -13,7 +14,7 @@ import PageActions from '@/components/PageActions.vue'
 import OpsCheckList from './OpsCheckList.vue'
 import OpsTrend from './OpsTrend.vue'
 
-// 运维页"状态"：体检、服务信息、进程和主机的指标、最近一小时的趋势。每 15 秒刷新（页面可见时）。
+// 运维页"状态"：体检、指标和最近一小时的趋势、服务、存储、进程和主机。每 15 秒刷新（页面可见时）。
 // 主机指标、常驻内存、打开文件数只有 Linux 读得到，读不到的显示"不可用"，不显示 0。
 const data = ref<OpsStatus | null>(null)
 const error = ref('')
@@ -86,6 +87,13 @@ const cpuSeries = computed(() => {
   return s
 })
 const cpuPoints = computed(() => (data.value?.history ?? []).map((p) => ({ at: p.at, values: [p.cpu, p.host_cpu] })))
+// 存储卡片的磁盘：剩余、已用比例和用量条颜色。
+const disk = computed(() => {
+  const d = data.value?.metrics.disk
+  if (!d || d.total <= 0) return null
+  return { ...d, usedPct: ((d.total - d.avail) / d.total) * 100, color: diskColor(d) }
+})
+
 // 内存按 MB 画，纵轴刻度是整数 MB。
 const MB = 2 ** 20
 const memPoints = computed(() => (data.value?.history ?? []).map((p) => ({ at: p.at, values: [p.mem / MB] })))
@@ -159,8 +167,8 @@ const mbTick = (v: number) => (v === 0 ? '0' : v >= 1024 ? `${+(v / 1024).toFixe
         </CardContent>
       </Card>
 
-      <!-- 服务、进程、主机：够宽时一行三张 -->
-      <div class="grid gap-6 @4xl/main:grid-cols-2 @6xl/main:grid-cols-3">
+      <!-- 服务、存储、进程、主机：够宽时两列，窄时一列 -->
+      <div class="grid gap-6 @4xl/main:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle>服务</CardTitle>
@@ -181,8 +189,48 @@ const mbTick = (v: number) => (v === 0 ? '0' : v >= 1024 ? `${+(v / 1024).toFixe
               <dd class="tabular-nums">{{ data.service.pid }}</dd>
               <dt class="text-muted-foreground">监听地址</dt>
               <dd class="break-all">{{ data.service.addrs.join('、') }}</dd>
-              <dt class="text-muted-foreground">数据目录</dt>
-              <dd class="break-all">{{ data.service.data_dir }}</dd>
+            </dl>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>存储</CardTitle>
+            <CardDescription class="break-all">{{ data.service.data_dir }}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <dl class="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm tabular-nums">
+              <dt class="text-muted-foreground">磁盘</dt>
+              <dd v-if="disk">
+                剩余 {{ fmtBytes(disk.avail) }}<span class="text-muted-foreground">，共 {{ fmtBytes(disk.total) }}</span>
+                <!-- 已用比例：轨道是同色浅色，颜色随剩余空间变（旁边有数字，不只靠颜色） -->
+                <span
+                  class="relative mt-1.5 block h-1 overflow-hidden rounded-full"
+                  :style="{ background: `color-mix(in oklab, ${disk.color} 22%, transparent)` }"
+                  aria-hidden="true"
+                >
+                  <span class="absolute inset-y-0 left-0 rounded-full" :style="{ width: `${disk.usedPct}%`, background: disk.color }" />
+                </span>
+              </dd>
+              <dd v-else class="text-muted-foreground">不可用</dd>
+              <dt class="text-muted-foreground">数据库</dt>
+              <dd>{{ fmtBytes(data.storage.db_bytes) }}<span class="text-muted-foreground">（含预写日志）</span></dd>
+              <dt class="text-muted-foreground">用量记录</dt>
+              <dd>
+                {{ fmtNum(data.storage.usage_records) }} 条<span class="text-muted-foreground">，{{
+                  data.storage.retention.enabled ? `保留 ${data.storage.retention.days} 天` : '一直保留'
+                }}</span>
+                <RouterLink :to="{ path: '/settings', query: { tab: 'data' } }" class="ml-2 underline underline-offset-4 hover:text-foreground">设置</RouterLink>
+              </dd>
+              <template v-if="data.storage.backup_bytes">
+                <dt class="text-muted-foreground">升级备份</dt>
+                <dd>{{ fmtBytes(data.storage.backup_bytes) }}</dd>
+              </template>
+              <dt class="text-muted-foreground">加密密钥</dt>
+              <dd>
+                <template v-if="data.storage.key_file">agy2api.key<span class="text-muted-foreground">，备份时一起保管</span></template>
+                <template v-else>来自环境变量</template>
+              </dd>
             </dl>
           </CardContent>
         </Card>
