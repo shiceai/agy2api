@@ -16,6 +16,7 @@ import OpsTrend from './OpsTrend.vue'
 
 // 运维页"状态"：体检、指标和最近一小时的趋势、服务、存储、进程和主机。每 15 秒刷新（页面可见时）。
 // 主机指标、常驻内存、打开文件数只有 Linux 读得到，读不到的显示"不可用"，不显示 0。
+// Linux 上读不到主机指标是服务限制了 /proc（如 systemd 的 ProcSubset=pid，旧版安装脚本生成的服务文件带它）。
 const data = ref<OpsStatus | null>(null)
 const error = ref('')
 
@@ -40,6 +41,7 @@ const checkSummary = computed(() => {
 })
 const fmtCores = (n: number) => (Number.isInteger(n) ? `${n}` : n.toFixed(1))
 const pct = (part: number, total: number) => (total > 0 ? (part / total) * 100 : null)
+const hostMissing = computed(() => (data.value?.service.os === 'linux' ? '服务限制了 /proc' : '只有 Linux 读得到'))
 
 const tiles = computed(() => {
   const d = data.value
@@ -60,7 +62,7 @@ const tiles = computed(() => {
           value: fmtPercent(pct(h.mem_total - h.mem_available, h.mem_total)),
           hint: `可用 ${fmtBytes(h.mem_available)} / 共 ${fmtBytes(h.mem_total)}`,
         }
-      : { label: '主机内存', value: '不可用', hint: '只有 Linux 读得到' }
+      : { label: '主机内存', value: '不可用', hint: hostMissing.value }
   return [
     { label: '进程 CPU', value: fmtPercent(p.cpu_percent), hint: `可用 ${fmtCores(p.cores)} 核`, icon: Cpu },
     {
@@ -72,7 +74,7 @@ const tiles = computed(() => {
     {
       label: '主机 CPU',
       value: h ? fmtPercent(h.cpu_percent) : '不可用',
-      hint: h ? `负载 ${h.load.map((v) => v.toFixed(2)).join(' / ')}` : '只有 Linux 读得到',
+      hint: h ? `负载 ${h.load.map((v) => v.toFixed(2)).join(' / ')}` : hostMissing.value,
       icon: Gauge,
     },
     { ...mem, icon: Server },
@@ -274,7 +276,7 @@ const mbTick = (v: number) => (v === 0 ? '0' : v >= 1024 ? `${+(v / 1024).toFixe
             <CardDescription v-if="data.service.deployment === 'docker' && data.metrics.host">容器里看到的是宿主机的数字</CardDescription>
           </CardHeader>
           <CardContent>
-            <p v-if="!data.metrics.host" class="text-sm text-muted-foreground">只有 Linux 读得到主机指标</p>
+            <p v-if="!data.metrics.host" class="text-sm text-muted-foreground">{{ data.service.os === 'linux' ? '服务限制了 /proc，读不到主机指标' : '只有 Linux 读得到主机指标' }}</p>
             <dl v-else class="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm tabular-nums">
               <dt class="text-muted-foreground">CPU</dt>
               <dd>{{ data.metrics.host.cpus }} 核<span class="text-muted-foreground">，占用 {{ fmtPercent(data.metrics.host.cpu_percent) }}</span></dd>
