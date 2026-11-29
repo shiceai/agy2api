@@ -32,6 +32,12 @@ async function load(): Promise<boolean> {
 const { refreshing, updatedAt, refresh } = useAutoRefresh(load, 15_000)
 
 const issues = computed(() => problems(data.value?.checks ?? []))
+// 体检卡片的说明：有警告、错误时写几项要处理；只有提示时写没有要处理的；都正常时写全部正常。
+const checkSummary = computed(() => {
+  const list = data.value?.checks ?? []
+  if (issues.value.length) return `${issues.value.length} 项需要处理`
+  return list.some((c) => c.level !== 'ok') ? '没有需要处理的问题' : '全部正常'
+})
 const fmtCores = (n: number) => (Number.isInteger(n) ? `${n}` : n.toFixed(1))
 const pct = (part: number, total: number) => (total > 0 ? (part / total) * 100 : null)
 
@@ -122,7 +128,7 @@ const mbTick = (v: number) => (v === 0 ? '0' : v >= 1024 ? `${+(v / 1024).toFixe
       <Card class="gap-4">
         <CardHeader>
           <CardTitle>体检</CardTitle>
-          <CardDescription>{{ issues.length ? `${issues.length} 项需要处理` : '没有需要处理的问题' }}</CardDescription>
+          <CardDescription>{{ checkSummary }}</CardDescription>
         </CardHeader>
         <CardContent>
           <OpsCheckList :checks="data.checks" />
