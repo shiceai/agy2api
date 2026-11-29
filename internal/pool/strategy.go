@@ -124,7 +124,7 @@ func (p *Pool) load(a *Account) float64 {
 // smartScore 是智能选号的分数，越高越好。调用方持有 p.mu。
 func (p *Pool) smartScore(c candidate, now time.Time) float64 {
 	quota := unknownQuotaScore
-	if rem, ok := p.quotaLeft(c.account, c.model, now); ok {
+	if rem, ok := p.QuotaLeft(c.account, c.model, now); ok {
 		quota = min(max(rem, 0), 1)
 	}
 	healthy, latency := 1.0, 1.0

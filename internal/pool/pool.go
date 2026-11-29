@@ -333,8 +333,8 @@ func (p *Pool) weekly(a *Account, model string, now time.Time) (antigravity.Week
 	return a.weeklyLimit(model, now)
 }
 
-// quotaLeft 返回账号某模型的剩余额度：5 小时额度（模型目录）和每周额度（开了每周额度时）取较低的；都没有时 ok 为 false。
-func (p *Pool) quotaLeft(a *Account, model string, now time.Time) (float64, bool) {
+// QuotaLeft 返回账号某模型的剩余额度：5 小时额度（模型目录）和每周额度（开了每周额度时）取较低的；都没有时 ok 为 false。
+func (p *Pool) QuotaLeft(a *Account, model string, now time.Time) (float64, bool) {
 	rem, ok := a.remaining(model)
 	if l, wok := p.weekly(a, model, now); wok && (!ok || l.Remaining < rem) {
 		rem, ok = l.Remaining, true
@@ -532,7 +532,7 @@ func (p *Pool) pick(requested, tier string, exclude map[int64]bool, prefer int64
 	threshold := math.Float64frombits(p.lowQuota.Load())
 	// 严格粘性：优先账号只是并发已满就等它，额度低于避让阈值的不等（空出来也会先避开它）。
 	if waitPrefer && preferBusy != nil {
-		if rem, ok := p.quotaLeft(preferBusy.account, preferBusy.model, now); threshold <= 0 || !ok || rem >= threshold {
+		if rem, ok := p.QuotaLeft(preferBusy.account, preferBusy.model, now); threshold <= 0 || !ok || rem >= threshold {
 			return nil, p.freed, &UnavailableError{RetryAt: retryAt, Busy: true, preferBusy: true}
 		}
 	}
@@ -544,7 +544,7 @@ func (p *Pool) pick(requested, tier string, exclude map[int64]bool, prefer int64
 	if threshold > 0 {
 		healthy := candidates[:0:0]
 		for _, c := range candidates {
-			if rem, ok := p.quotaLeft(c.account, c.model, now); !ok || rem >= threshold {
+			if rem, ok := p.QuotaLeft(c.account, c.model, now); !ok || rem >= threshold {
 				healthy = append(healthy, c)
 			} else {
 				note(c.account.ID, AffinityLowQuota)
@@ -615,7 +615,7 @@ func (p *Pool) Recoverable(accountID int64, requested, tier string, within time.
 		return false
 	}
 	if threshold := math.Float64frombits(p.lowQuota.Load()); threshold > 0 {
-		if rem, ok := p.quotaLeft(a, model, now); ok && rem < threshold {
+		if rem, ok := p.QuotaLeft(a, model, now); ok && rem < threshold {
 			return false
 		}
 	}

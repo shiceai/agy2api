@@ -459,7 +459,7 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 	waitLeft := p.CooldownWait
 	// delayNext > 0 时，下一次换号重试前先等这么久：瞬时 429 后避免一秒内把每个账号都打一遍（见 Policy.RateLimitRetryDelay）。
 	var delayNext time.Duration
-	// rejected 是这次请求里回了不带原因、不带恢复时间的 429 的尝试，凑够 rejectedAccounts 个账号就按请求被拒处理。
+	// rejected 是这次请求里可能是请求被拒的 429（见 rejectedCandidate），凑够 rejectedAccounts 个账号就按请求被拒处理。
 	var rejected []rejectedTry
 	// lastUpstream 是最近一次换号重试前的上游失败，最终失败时据此补记一条用量。
 	var lastUpstream *call
@@ -613,8 +613,8 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 			r.recordFailure(ctx, req, tr, c, ue)
 			return nil, errFromUpstream(ue)
 		}
-		// 不带原因、不带恢复时间的 429 凑够 rejectedAccounts 个账号：按请求本身被上游拒绝处理（见 KindRequestRejected）。
-		if ue.Kind == antigravity.KindRateLimit && d.backoff {
+		// 不带原因码、不带恢复时间的 429 凑够 rejectedAccounts 个账号：按请求本身被上游拒绝处理（见 KindRequestRejected）。
+		if rejectedCandidate(r.pool, lease, ue, d, now) {
 			rejected = append(rejected, rejectedTry{accountID: lease.Account.ID, model: lease.Model, until: until, attempt: len(tr.attempts) - 1})
 			if n := distinctAccounts(rejected); n >= rejectedAccounts {
 				r.relaxRejected(ctx, rejected, tr)
@@ -744,7 +744,18 @@ func (r *Relay) applyDecision(ctx context.Context, account *pool.Account, model 
 	return cooldown, until
 }
 
-// rejectedTry 是这次请求里一次不带原因、不带恢复时间的 429：哪个账号、哪个模型、因它冷却到什么时候、在尝试列表里的位置。
+// rejectedCandidate 判断一次上游失败是否计入请求被拒：只认不带原因码、不带恢复时间的 429（按内容拒绝的表现），
+// 而且账号的额度快照没显示这个模型额度已用完。带原因码的（如 RATE_LIMIT_EXCEEDED）是上游明确说账号被限流，
+// 额度用完时的 429 也可能是真的没额度，这两种都按普通限流处理，不误判成请求被拒、不记被拒上下文。
+func rejectedCandidate(p *pool.Pool, lease *pool.Lease, ue antigravity.UpstreamError, d decision, now time.Time) bool {
+	if ue.Kind != antigravity.KindRateLimit || !d.backoff || ue.Reason != "" {
+		return false
+	}
+	rem, ok := p.QuotaLeft(lease.Account, lease.Model, now)
+	return !ok || rem > 0
+}
+
+// rejectedTry 是这次请求里一次可能是请求被拒的 429：哪个账号、哪个模型、因它冷却到什么时候、在尝试列表里的位置。
 type rejectedTry struct {
 	accountID int64
 	model     string

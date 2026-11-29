@@ -28,7 +28,8 @@ const (
 	unknown403        = 4034 // 原因不明
 	tosAppeal403      = 4035 // 条款封禁，ErrorInfo 带申诉地址（实际错误体的形态）
 	validationURL403  = 4036 // 需要验证，ErrorInfo 带验证地址
-	transient429      = 4291 // 瞬时限流，不带恢复时间
+	transient429      = 4291 // 瞬时限流，不带原因码、不带恢复时间
+	namedRate429      = 4292 // 限流，带原因码 RATE_LIMIT_EXCEEDED、不带恢复时间
 	stallStream       = 2001 // 流式发一帧后不再发数据，直到请求被取消
 	hugeBody          = 2002 // 非流式返回超过 antigravity 上限（64 MiB）的 200 响应
 	midStream429      = 2003 // 流式发一帧正常内容后推来 429 额度耗尽的错误帧
@@ -229,6 +230,11 @@ func (f *fakeUpstream) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": 403, "message": "forbidden"}})
 	case transient429:
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+	case namedRate429:
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{
+			"code": 429, "message": "Rate limit exceeded.", "status": "RESOURCE_EXHAUSTED",
+			"details": []any{map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "RATE_LIMIT_EXCEEDED"}},
+		}})
 	default:
 		w.Header().Set("X-Cloudaicompanion-Trace-Id", "err-trace-"+rt)
 		writeJSON(w, status, map[string]any{"error": map[string]any{"code": status, "message": "scripted"}})
@@ -755,6 +761,73 @@ func TestSingleTransientRateLimitKeepsCooldown(t *testing.T) {
 	cds := e.relay.Cooldowns()[e.ids["a"]]
 	if len(cds) != 1 || cds[0].Reason != string(antigravity.KindRateLimit) || time.Until(cds[0].Until) < p.RateLimitBase-5*time.Second {
 		t.Fatalf("a 应照常冷却约 %v：%+v", p.RateLimitBase, cds)
+	}
+}
+
+// 带原因码 RATE_LIMIT_EXCEEDED、不带恢复时间的 429：上游明确说是账号被限流，所有账号都这样也照常冷却、换号，
+// 不判为请求被拒、不记被拒上下文。
+func TestNamedRateLimitNotRejected(t *testing.T) {
+	e := newEnv(t, "a", "b", "c")
+	for _, name := range []string{"a", "b", "c"} {
+		e.up.script[name] = []int{namedRate429}
+	}
+	e.expectNotRejected("req-named-429", "a", "b", "c")
+}
+
+// 额度快照显示这个模型额度已用完的账号回了不带原因码的 429：可能是真的没额度，照常冷却、换号，不判为请求被拒。
+func TestUsedUpQuotaNotRejected(t *testing.T) {
+	e := newEnv(t, "a", "b")
+	zero := 0.0
+	reset := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	for _, name := range []string{"a", "b"} {
+		a, err := e.store.GetAccount(context.Background(), e.enc, e.ids[name])
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.ModelsJSON = antigravity.MarshalModels([]antigravity.ModelInfo{{ID: "gemini-2.5-flash", RemainingFraction: &zero, ResetTime: reset}})
+		if err := e.store.UpdateAccountSync(context.Background(), e.enc, a); err != nil {
+			t.Fatal(err)
+		}
+		e.up.script[name] = []int{transient429}
+	}
+	if err := e.relay.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.expectNotRejected("req-used-up", "a", "b")
+}
+
+// expectNotRejected 发一次请求，确认 names 这些账号的 429 都按普通限流处理：每个号试一次、都照常冷却（不缩短），
+// 最终按限流失败，不是请求被拒，也没记被拒上下文。
+func (e *env) expectNotRejected(requestID string, names ...string) {
+	e.t.Helper()
+	p := e.relay.Policy()
+	p.RateLimitRetryDelay = 0
+	e.relay.SetPolicy(p)
+	ctx := logx.WithRequestID(context.Background(), requestID)
+	_, err := e.relay.Generate(ctx, Request{Model: "gemini-2.5-flash", Body: map[string]any{
+		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}}},
+	}})
+	re := relayError(e.t, err)
+	if re.Status != http.StatusTooManyRequests || strings.Contains(re.Message, "request itself may be rejected") {
+		e.t.Fatalf("应按限流失败、不是请求被拒：%+v", re)
+	}
+	for _, name := range names {
+		if _, n := e.up.calls(name); n != 1 {
+			e.t.Fatalf("%s 应被试一次，实际 %d 次", name, n)
+		}
+		cds := e.relay.Cooldowns()[e.ids[name]]
+		if len(cds) != 1 || cds[0].Reason != string(antigravity.KindRateLimit) || time.Until(cds[0].Until) <= rejectedCooldown {
+			e.t.Fatalf("%s 应照常按限流冷却、不缩短：%+v", name, cds)
+		}
+	}
+	if _, d := e.usageByRequest(requestID); d.Error == nil || d.Error.Kind != string(antigravity.KindRateLimit) {
+		e.t.Fatalf("用量应记为限流：%+v", d.Error)
+	}
+	e.relay.rejected.mu.RLock()
+	n := len(e.relay.rejected.last)
+	e.relay.rejected.mu.RUnlock()
+	if n != 0 {
+		e.t.Fatalf("不应记下被拒上下文，实际 %d 条", n)
 	}
 }
 
