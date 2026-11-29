@@ -5,6 +5,7 @@ import ProxiesView from './views/ProxiesView.vue'
 import KeysView from './views/KeysView.vue'
 import GuideView from './views/GuideView.vue'
 import UsageView from './views/UsageView.vue'
+import OpsView from './views/OpsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import LoginView from './views/LoginView.vue'
 
@@ -32,6 +33,7 @@ export const router = createRouter({
     { path: '/keys', name: 'keys', component: KeysView },
     { path: '/guide', name: 'guide', component: GuideView },
     { path: '/usage', name: 'usage', component: UsageView },
+    { path: '/ops', name: 'ops', component: OpsView },
     { path: '/settings', name: 'settings', component: SettingsView },
     { path: '/login', name: 'login', component: LoginView },
   ],

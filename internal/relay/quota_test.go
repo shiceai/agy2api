@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/shiceai/agy2api/internal/antigravity"
+	"github.com/shiceai/agy2api/internal/ops"
 	"github.com/shiceai/agy2api/internal/store"
 )
 
@@ -31,10 +32,14 @@ func TestRefreshQuotas(t *testing.T) {
 	e.relay.pool.Cooldown(ctx, id, time.Now().Add(2*time.Hour), string(antigravity.KindQuotaExhausted), "m1")
 	time.Sleep(5 * time.Millisecond)
 
-	q := &quotaRefresher{models: map[int64]time.Time{}, subs: map[int64]time.Time{}}
+	task := ops.NewTasks().Add("quota_refresh")
+	q := &quotaRefresher{task: task, models: map[int64]time.Time{}, subs: map[int64]time.Time{}}
 	e.relay.refreshQuotas(ctx, q)
 	if fetch, load := e.up.counts(); fetch != 1 || load != 1 {
 		t.Fatalf("calls: fetch %d load %d, want 1 and 1", fetch, load)
+	}
+	if v := task.View(); v.Runs != 1 || v.Streak != 0 || v.LastNote != "刷新 1 个账号" || v.LastOKAt == 0 {
+		t.Fatalf("task after refresh: %+v", v)
 	}
 	a, err := e.store.GetAccount(ctx, e.enc, id)
 	if err != nil {
@@ -74,7 +79,7 @@ func TestRefreshQuotas(t *testing.T) {
 	if err := e.relay.pool.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !e.relay.refreshAccountQuota(ctx, e.relay.pool.Accounts()[0], true, false) {
+	if ok, _ := e.relay.refreshAccountQuota(ctx, e.relay.pool.Accounts()[0], true, false); !ok {
 		t.Fatal("刷新应有写库")
 	}
 	a, err = e.store.GetAccount(ctx, e.enc, id)
@@ -101,10 +106,14 @@ func TestRefreshQuotasFailureWaitsInterval(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "rt-a")
 	e.up.revoked["rt-a"] = true // 取令牌失败（并会停用账号）
-	q := &quotaRefresher{models: map[int64]time.Time{}, subs: map[int64]time.Time{}}
+	task := ops.NewTasks().Add("quota_refresh")
+	q := &quotaRefresher{task: task, models: map[int64]time.Time{}, subs: map[int64]time.Time{}}
 	e.relay.refreshQuotas(ctx, q)
 	if q.models[e.ids["rt-a"]].IsZero() {
 		t.Fatal("failed attempt not recorded")
+	}
+	if v := task.View(); v.Runs != 1 || v.Streak != 1 || v.LastError == "" {
+		t.Fatalf("task after failure: %+v", v)
 	}
 }
 
@@ -203,7 +212,7 @@ func TestControlPlaneUsesAccountProxy(t *testing.T) {
 	if len(accounts) != 1 || accounts[0].ProxyURL == "" {
 		t.Fatalf("账号应绑着代理：%+v", accounts)
 	}
-	e.relay.refreshAccountQuota(ctx, accounts[0], true, true)
+	_, _ = e.relay.refreshAccountQuota(ctx, accounts[0], true, true)
 
 	e.up.mu.Lock()
 	fetch, load := e.up.fetchCalls, e.up.loadCalls

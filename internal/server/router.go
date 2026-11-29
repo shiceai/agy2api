@@ -49,6 +49,11 @@ func (s *Service) Router() http.Handler {
 		r.Get("/overview", s.adminOverview)
 		r.Get("/live", s.adminLive)
 		r.Post("/pool-pause/resume", s.adminResumePool)
+		r.Get("/ops/status", s.adminOpsStatus)
+		r.Get("/ops/checks", s.adminOpsChecks)
+		r.Get("/ops/storage", s.adminOpsStorage)
+		r.Get("/ops/tasks", s.adminOpsTasks)
+		r.Post("/ops/tasks/{name}/run", s.adminRunOpsTask)
 
 		r.Get("/accounts", s.adminListAccounts)
 		r.Post("/accounts/import", s.adminImportAccount)

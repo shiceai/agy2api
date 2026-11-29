@@ -31,4 +31,5 @@ export const notifyEvents: { key: NotifyEvent; label: string; description: strin
   { key: 'pool_pause', label: '号池暂停和恢复', description: '开了封禁保护时' },
   { key: 'proxy_failed', label: '代理测试失败', description: '后台测试发现原来正常的代理失败' },
   { key: 'new_version', label: '有新版本', description: '每个版本一次' },
+  { key: 'disk_low', label: '磁盘空间不足', description: '剩余不到 10% 或 1 GB，每天最多一次' },
 ]

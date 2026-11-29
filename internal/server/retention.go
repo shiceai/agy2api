@@ -101,6 +101,34 @@ func (s *Service) lastPurge(ctx context.Context) *purgeResult {
 	return &r
 }
 
+// note 是运维页后台任务里的结果说明。
+func (r purgeResult) note() string {
+	how := "自动"
+	if r.Manual {
+		how = "手动"
+	}
+	return fmt.Sprintf("%s清理 %d 天前的记录，删除 %d 条", how, r.Days, r.Deleted)
+}
+
+// syncPurgeTask 按保留设置更新运维页后台任务的状态：关了自动清理时标为停用。
+func (s *Service) syncPurgeTask(set retentionSettings) {
+	task := s.tasks.Get(taskUsagePurge)
+	task.SetInterval(purgeInterval)
+	if set.Enabled {
+		task.SetDisabled("")
+	} else {
+		task.SetDisabled("已关闭自动清理（设置 → 数据）")
+	}
+}
+
+// restorePurgeTask 启动时用落库的上次清理结果填运维页后台任务的最近一次运行。
+func (s *Service) restorePurgeTask(ctx context.Context) {
+	s.syncPurgeTask(s.retentionSettings(ctx))
+	if last := s.lastPurge(ctx); last != nil {
+		s.tasks.Get(taskUsagePurge).Restore(time.UnixMilli(last.At), time.Duration(last.DurationMs)*time.Millisecond, last.note(), last.Error)
+	}
+}
+
 func cutoffFor(days int, now time.Time) int64 {
 	return now.AddDate(0, 0, -days).UnixMilli()
 }
@@ -132,10 +160,12 @@ func (s *Service) purgeUsage(ctx context.Context, days int, manual bool) (purgeR
 		return purgeResult{}, errPurgeRunning
 	}
 	defer s.purging.Store(false)
+	done := s.tasks.Get(taskUsagePurge).Begin()
 	start := time.Now()
 	cutoff := cutoffFor(days, start)
 	res := purgeResult{At: start.UnixMilli(), Days: days, Manual: manual}
 	var err error
+	defer func() { done(res.note(), err) }()
 	for {
 		var n int64
 		if n, err = s.store.PurgeUsageBatch(ctx, cutoff, purgeBatch); err != nil || n == 0 {
@@ -182,6 +212,8 @@ func (s *Service) startUsagePurge() {
 	s.bg.Add(1)
 	go func() {
 		defer s.bg.Done()
+		task := s.tasks.Get(taskUsagePurge)
+		task.SetNext(time.Now().Add(purgeStartDelay))
 		t := time.NewTimer(purgeStartDelay)
 		defer t.Stop()
 		for {
@@ -190,6 +222,7 @@ func (s *Service) startUsagePurge() {
 				return
 			case <-t.C:
 				s.purgeIfDue()
+				task.SetNext(time.Now().Add(purgeScan))
 				t.Reset(purgeScan)
 			}
 		}
@@ -199,6 +232,7 @@ func (s *Service) startUsagePurge() {
 func (s *Service) purgeIfDue() {
 	ctx := context.Background()
 	set := s.retentionSettings(ctx)
+	s.syncPurgeTask(set)
 	if !set.Enabled {
 		return
 	}
@@ -229,6 +263,7 @@ func (s *Service) adminUpdateRetention(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.syncPurgeTask(req)
 	slog.InfoContext(r.Context(), "已修改用量保留设置", "enabled", req.Enabled, "days", req.Days)
 	s.writeRetention(w, r)
 }

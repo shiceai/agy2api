@@ -2,10 +2,12 @@ package relay
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/shiceai/agy2api/internal/antigravity"
+	"github.com/shiceai/agy2api/internal/ops"
 	"github.com/shiceai/agy2api/internal/pool"
 	"github.com/shiceai/agy2api/internal/store"
 )
@@ -26,15 +28,19 @@ const (
 type quotaRefresher struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+	// task 记每轮刷新的结果（运维页的后台任务），可为 nil。
+	task *ops.Task
 	// models、subs 记每个账号上次尝试的时间（失败也算）：失败后等满一个间隔再试，不每分钟重试。
 	models map[int64]time.Time
 	subs   map[int64]time.Time
 }
 
-// StartQuotaRefresh 启动后台额度刷新，Close 时停止。只调用一次，在 Reload 之后。
-func (r *Relay) StartQuotaRefresh() {
+// StartQuotaRefresh 启动后台额度刷新，Close 时停止。只调用一次，在 Reload 之后。task 记每轮刷新的结果，可为 nil。
+func (r *Relay) StartQuotaRefresh(task *ops.Task) {
 	ctx, cancel := context.WithCancel(context.Background())
-	q := &quotaRefresher{cancel: cancel, done: make(chan struct{}), models: map[int64]time.Time{}, subs: map[int64]time.Time{}}
+	q := &quotaRefresher{cancel: cancel, done: make(chan struct{}), task: task, models: map[int64]time.Time{}, subs: map[int64]time.Time{}}
+	syncQuotaTask(task, r.Policy().QuotaRefresh)
+	task.SetNext(time.Now().Add(quotaTick))
 	r.quota = q
 	go func() {
 		defer close(q.done)
@@ -46,6 +52,7 @@ func (r *Relay) StartQuotaRefresh() {
 				return
 			case <-t.C:
 				r.refreshQuotas(ctx, q)
+				q.task.SetNext(time.Now().Add(quotaTick))
 			}
 		}
 	}()
@@ -64,14 +71,35 @@ func (r *Relay) stopQuotaRefresh(ctx context.Context) {
 	}
 }
 
-// refreshQuotas 刷新到期的账号。间隔为 0 时不刷新。
+// refreshQuotas 刷新到期的账号。间隔为 0 时不刷新。这一轮刷新了账号时记进 q.task：有账号失败记为失败。
 func (r *Relay) refreshQuotas(ctx context.Context, q *quotaRefresher) {
 	interval := r.Policy().QuotaRefresh
-	// 封禁后全池暂停期间不碰上游。
-	if interval <= 0 || r.PoolPause() != nil {
+	syncQuotaTask(q.task, interval)
+	if interval <= 0 {
 		return
 	}
-	changed, first := false, true
+	// 封禁后全池暂停期间不碰上游。
+	if r.PoolPause() != nil {
+		return
+	}
+	var (
+		changed     bool
+		done        func(string, error)
+		total, fail int
+		lastErr     error
+	)
+	finish := func() {
+		if done == nil {
+			return
+		}
+		note := fmt.Sprintf("刷新 %d 个账号", total)
+		var err error
+		if fail > 0 {
+			err = fmt.Errorf("%d 个账号失败，最近一个：%w", fail, lastErr)
+		}
+		done(note, err)
+	}
+	defer finish()
 	for _, a := range r.pool.Accounts() {
 		if a.ProjectID == "" {
 			continue
@@ -82,22 +110,29 @@ func (r *Relay) refreshQuotas(ctx context.Context, q *quotaRefresher) {
 		if !models && !sub {
 			continue
 		}
-		if !first {
+		if done == nil {
+			done = q.task.Begin()
+		} else {
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(quotaAccountGap):
 			}
 		}
-		first = false
 		if models {
 			q.models[a.ID] = now
 		}
 		if sub {
 			q.subs[a.ID] = now
 		}
-		if r.refreshAccountQuota(ctx, a, models, sub) {
+		ok, err := r.refreshAccountQuota(ctx, a, models, sub)
+		if ok {
 			changed = true
+		}
+		total++
+		if err != nil {
+			fail++
+			lastErr = fmt.Errorf("账号 #%d %w", a.ID, err)
 		}
 		if ctx.Err() != nil {
 			return
@@ -108,18 +143,33 @@ func (r *Relay) refreshQuotas(ctx context.Context, q *quotaRefresher) {
 	}
 }
 
-// refreshAccountQuota 刷新一个账号的模型目录和（或）订阅信息，返回是否有写库。
-func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models, sub bool) bool {
+// syncQuotaTask 按刷新间隔更新运维页后台任务的间隔和停用状态（间隔为 0 是关了后台刷新）。
+func syncQuotaTask(task *ops.Task, interval time.Duration) {
+	task.SetInterval(interval)
+	if interval <= 0 {
+		task.SetDisabled("已关闭后台刷新额度（设置 → 账号调度）")
+	} else {
+		task.SetDisabled("")
+	}
+}
+
+// refreshAccountQuota 刷新一个账号的模型目录和（或）订阅信息，返回是否有写库；err 是第一个失败的原因（已记日志）。
+func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models, sub bool) (changed bool, failure error) {
 	ctx, cancel := context.WithTimeout(ctx, quotaCallTimeout)
 	defer cancel()
 	log := slog.With("account_id", a.ID)
+	fail := func(what string, err error) {
+		if failure == nil {
+			failure = fmt.Errorf("%s：%w", what, err)
+		}
+	}
 	token, err := r.accessToken(ctx, a)
 	if err != nil {
 		log.WarnContext(ctx, "后台刷新额度失败：取令牌出错", "err", err)
-		return false
+		fail("取令牌出错", err)
+		return false, failure
 	}
 	cred := controlCredential(a, token)
-	changed := false
 	if models && r.WeeklyQuotaOn(a.Account) && r.refreshQuotaSummary(ctx, a.ID, cred) {
 		changed = true
 	}
@@ -128,6 +178,7 @@ func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models
 		switch {
 		case err != nil:
 			log.WarnContext(ctx, "后台刷新额度失败", "err", err)
+			fail("取模型目录失败", err)
 			if antigravity.IsUnauthorized(err) {
 				r.tokens.Invalidate(a.ID)
 			}
@@ -136,6 +187,7 @@ func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models
 		default:
 			if err := r.store.UpdateAccountModels(ctx, a.ID, antigravity.MarshalModels(list)); err != nil {
 				log.ErrorContext(ctx, "保存模型目录失败", "err", err)
+				fail("保存模型目录失败", err)
 			} else {
 				log.DebugContext(ctx, "已刷新额度", "models", len(list))
 				changed = true
@@ -146,12 +198,14 @@ func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models
 		s, err := r.client.FetchSubscription(ctx, cred)
 		if err != nil {
 			log.WarnContext(ctx, "检查订阅失败", "err", err)
-			return changed
+			fail("检查订阅失败", err)
+			return changed, failure
 		}
 		old := antigravity.UnmarshalSubscription(a.SubscriptionJSON)
 		if err := r.store.SetAccountSubscription(ctx, a.ID, antigravity.MarshalSubscription(s)); err != nil {
 			log.ErrorContext(ctx, "保存订阅信息失败", "err", err)
-			return changed
+			fail("保存订阅信息失败", err)
+			return changed, failure
 		}
 		changed = true
 		log.DebugContext(ctx, "已检查订阅", "paid_tier", s.PaidTier)
@@ -162,7 +216,7 @@ func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models
 			log.InfoContext(ctx, "账号付费档位变化", "paid_tier", s.PaidTier, "previous", old.PaidTier)
 		}
 	}
-	return changed
+	return changed, failure
 }
 
 // WeeklyQuotaOn 报告账号要不要拉每周额度：账号自己设了开、关就按它，否则跟随全局设置（见 pool.Pool.WeeklyOn，

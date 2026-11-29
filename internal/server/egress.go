@@ -255,12 +255,15 @@ func (s *Service) startEgressChecks() {
 	s.bg.Add(1)
 	go func() {
 		defer s.bg.Done()
+		task := s.tasks.Get(taskProxyCheck)
+		task.SetNext(time.Now().Add(egressStartDelay))
 		select {
 		case <-s.bgStop:
 			return
 		case <-time.After(egressStartDelay):
 			s.recheckStaleProxies()
 		}
+		task.SetNext(time.Now().Add(egressScan))
 		t := time.NewTicker(egressScan)
 		defer t.Stop()
 		for {
@@ -269,17 +272,22 @@ func (s *Service) startEgressChecks() {
 				return
 			case <-t.C:
 				s.recheckStaleProxies()
+				task.SetNext(time.Now().Add(egressScan))
 			}
 		}
 	}()
 }
 
+// recheckStaleProxies 重新测试超过 egressRecheck 没测试的启用代理。测试了代理时记进运维页的后台任务：
+// 代理本身没通过只写在结果说明里（代理页、体检会提示），读不了代理才算任务失败。
 func (s *Service) recheckStaleProxies() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	task := s.tasks.Get(taskProxyCheck)
 	proxies, err := s.store.ListProxies(ctx, s.enc)
 	if err != nil {
 		slog.Error("读取代理失败，跳过这次后台测试", "err", err)
+		task.Begin()("", fmt.Errorf("读取代理失败：%w", err))
 		return
 	}
 	cutoff := time.Now().Add(-egressRecheck).UnixMilli()
@@ -291,6 +299,11 @@ func (s *Service) recheckStaleProxies() {
 	}
 	if len(stale) > 0 {
 		slog.Info("后台测试代理", "proxies", len(stale))
-		s.checkProxies(ctx, stale, true)
+		done := task.Begin()
+		note := fmt.Sprintf("测试 %d 个代理", len(stale))
+		if failed := s.checkProxies(ctx, stale, true); failed > 0 {
+			note += fmt.Sprintf("，%d 个没通过", failed)
+		}
+		done(note, nil)
 	}
 }

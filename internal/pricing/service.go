@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/shiceai/agy2api/internal/ops"
 	"github.com/shiceai/agy2api/internal/store"
 )
 
@@ -73,6 +75,8 @@ type Service struct {
 	book    atomic.Pointer[Book]
 	// mu 串行化同步、改价和补算。
 	mu sync.Mutex
+	// task 记每次同步的结果（运维页的后台任务），SetTask 在 Start 之前设置，可为 nil。
+	task *ops.Task
 
 	started   bool
 	stop      chan struct{}
@@ -158,9 +162,11 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 
 // Sync 从各官方价格页同步价格。来源之间互不影响：读取、解析失败，或读出的价格不到上次的八成（多半是页面改版）时，
 // 这个来源保留原价格。返回本次结果；只有写库失败才返回错误。之后补算还没算费用的用量记录。
-func (s *Service) Sync(ctx context.Context) (Status, error) {
+func (s *Service) Sync(ctx context.Context) (st Status, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	done := s.task.Begin()
+	defer func() { done(syncNote(st), syncFailure(st, err)) }()
 	prev, err := s.Status(ctx)
 	if err != nil {
 		return Status{}, err
@@ -170,7 +176,7 @@ func (s *Service) Sync(ctx context.Context) (Status, error) {
 		have[e.Vendor]++
 	}
 	now := time.Now().UnixMilli()
-	st := Status{AttemptAt: now}
+	st = Status{AttemptAt: now}
 	var rows []store.ModelPrice
 	for _, src := range s.sources {
 		ss := SourceStatus{Vendor: src.Vendor, URL: src.URL}
@@ -210,6 +216,54 @@ func (s *Service) Sync(ctx context.Context) (Status, error) {
 		return st, err
 	}
 	return st, nil
+}
+
+// vendorNames 是来源在运维页任务结果里的写法。
+var vendorNames = map[string]string{VendorGoogle: "Google", VendorAnthropic: "Anthropic"}
+
+// syncNote 是一次同步的结果说明，如"Google 40 个、Anthropic 20 个价格"。
+func syncNote(st Status) string {
+	var parts []string
+	for _, src := range st.Sources {
+		if src.OK {
+			parts = append(parts, fmt.Sprintf("%s %d 个", vendorNames[src.Vendor], src.Prices))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "、") + "价格"
+}
+
+// syncFailure 是一次同步的失败原因：写库失败，或有来源读取、解析失败。
+func syncFailure(st Status, err error) error {
+	if err != nil {
+		return err
+	}
+	var errs []string
+	for _, src := range st.Sources {
+		if !src.OK {
+			errs = append(errs, vendorNames[src.Vendor]+"："+src.Error)
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(errs, "；"))
+}
+
+// SetTask 设置记同步结果的任务（运维页的后台任务），在 Start 之前调用；间隔按 syncInterval。
+// 用落库的上次同步结果填任务的最近一次运行。
+func (s *Service) SetTask(ctx context.Context, t *ops.Task) {
+	t.SetInterval(syncInterval)
+	if st, err := s.Status(ctx); err == nil && st.AttemptAt > 0 {
+		var errText string
+		if err := syncFailure(st, nil); err != nil {
+			errText = err.Error()
+		}
+		t.Restore(time.UnixMilli(st.AttemptAt), 0, syncNote(st), errText)
+	}
+	s.task = t
 }
 
 // fetch 读取并解析一个价格页。
@@ -315,7 +369,9 @@ func (s *Service) Start() {
 	s.started = true
 	go func() {
 		defer close(s.done)
-		t := time.NewTimer(s.nextDelay())
+		delay := s.nextDelay()
+		s.task.SetNext(time.Now().Add(delay))
+		t := time.NewTimer(delay)
 		defer t.Stop()
 		for {
 			select {
@@ -327,7 +383,9 @@ func (s *Service) Start() {
 					slog.Error("同步官方价格失败", "err", err)
 				}
 				cancel()
-				t.Reset(s.nextDelay())
+				delay := s.nextDelay()
+				s.task.SetNext(time.Now().Add(delay))
+				t.Reset(delay)
 			}
 		}
 	}()

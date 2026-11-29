@@ -14,6 +14,7 @@ import (
 	"github.com/shiceai/agy2api/internal/config"
 	"github.com/shiceai/agy2api/internal/cryptox"
 	"github.com/shiceai/agy2api/internal/notify"
+	"github.com/shiceai/agy2api/internal/ops"
 	"github.com/shiceai/agy2api/internal/pricing"
 	"github.com/shiceai/agy2api/internal/relay"
 	"github.com/shiceai/agy2api/internal/store"
@@ -57,9 +58,15 @@ type Service struct {
 	stopOnce sync.Once
 	// purging 表示正在清理用量记录（后台和手动不同时跑）。
 	purging atomic.Bool
+	// tasks 记各后台任务的运行情况，sampler 定时采样进程和主机指标，storage 缓存各表占用（运维页，见 ops.go）。
+	tasks     *ops.Tasks
+	sampler   *ops.Sampler
+	storage   storageStats
+	startedAt time.Time
 }
 
-// NewService 构造服务，从库加载号池、API Key 缓存、价格和设置，启动后台额度刷新、价格同步、代理出口检测和新版本检查。
+// NewService 构造服务，从库加载号池、API Key 缓存、价格和设置，启动后台额度刷新、价格同步、代理出口检测、新版本检查
+// 和运维页的指标采样。
 // 用完调用 Close。
 func NewService(ctx context.Context, cfg config.Config, st *store.Store, enc *cryptox.Cipher) (*Service, error) {
 	trusted, err := parsePrefixes(cfg.TrustedProxies)
@@ -113,6 +120,10 @@ func NewService(ctx context.Context, cfg config.Config, st *store.Store, enc *cr
 		guard:      newAdminGuard(),
 
 		bgStop: make(chan struct{}),
+		tasks:  ops.NewTasks(),
+	}
+	for _, name := range taskOrder {
+		svc.tasks.Add(name)
 	}
 	// 每条用量记录累加到对应 Key 本周期的 Token 用量上（Token 上限用）。
 	svc.relay.SetUsageHook(func(rec *store.UsageRecord) { svc.keys.AddTokens(rec.APIKeyID, rec.TotalTokens) })
@@ -168,7 +179,8 @@ func NewService(ctx context.Context, cfg config.Config, st *store.Store, enc *cr
 	if err := svc.loadNotify(ctx); err != nil {
 		return nil, err
 	}
-	svc.relay.StartQuotaRefresh()
+	svc.startOps(ctx)
+	svc.relay.StartQuotaRefresh(svc.tasks.Get(taskQuotaRefresh))
 	if cfg.PriceSync {
 		svc.prices.Start()
 	}

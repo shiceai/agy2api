@@ -1,4 +1,4 @@
-import { LayoutDashboard, Users, Network, KeyRound, Plug, BarChart3, Settings } from '@lucide/vue'
+import { LayoutDashboard, Users, Network, KeyRound, Plug, BarChart3, ServerCog, Settings } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { clearAdminPassword } from '@/api/client'
 
@@ -10,6 +10,7 @@ export const navItems = [
   { name: 'keys', label: '密钥', to: '/keys', icon: KeyRound },
   { name: 'guide', label: '接入', to: '/guide', icon: Plug, desktopOnly: true },
   { name: 'usage', label: '用量', to: '/usage', icon: BarChart3 },
+  { name: 'ops', label: '运维', to: '/ops', icon: ServerCog, desktopOnly: true },
   { name: 'settings', label: '设置', to: '/settings', icon: Settings },
 ]
 

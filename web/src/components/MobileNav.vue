@@ -3,7 +3,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { cn } from '@/lib/utils'
 import { navItems } from '@/lib/nav'
 
-// 手机底栏只放常用的一级入口（接入页从密钥页进入）。
+// 手机底栏只放常用的一级入口（接入页从密钥页进入，运维页从概览的体检提示和设置页底部进入）。
 const items = navItems.filter((i) => !('desktopOnly' in i && i.desktopOnly))
 
 const route = useRoute()

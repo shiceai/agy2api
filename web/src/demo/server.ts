@@ -26,6 +26,11 @@ import type {
   NotifyChannelType,
   NotifySettings,
   NotifySettingsResponse,
+  OpsCheck,
+  OpsPoint,
+  OpsStatus,
+  OpsStorage,
+  OpsTask,
   Overview,
   PriceEntry,
   PricesView,
@@ -394,7 +399,10 @@ let requestHandling: RequestHandling = { remote_images_enabled: false, return_th
 let retention: RetentionSettings = { enabled: true, days: 90 }
 // 告警通知：演示站不真的发送，发送测试直接算成功。
 const notifyDefaults: NotifySettings = {
-  events: { account_banned: true, token_invalid: true, validation_required: true, no_account: true, pool_pause: true, proxy_failed: false, new_version: false },
+  events: {
+    account_banned: true, token_invalid: true, validation_required: true, no_account: true, pool_pause: true, proxy_failed: false, new_version: false,
+    disk_low: true,
+  },
   instance: '',
   timezone: '',
 }
@@ -1090,6 +1098,142 @@ on('DELETE', '/prices/(.+)', (m) => {
   const row = prices.models.find((r) => r.model === decodeURIComponent(m[1])) ?? fail(404, 'model not found')
   row.price = row.official
   return prices
+})
+
+// 运维：指标按时间平滑地随机起伏，最近一小时每 10 秒一个点；体检按演示数据现算。
+const SAMPLE = 10_000
+const wave = (t: number, base: number, amp: number, period: number) => base + amp * Math.sin((t / period) * 2 * Math.PI) + amp * 0.25 * Math.sin(t / 50_000)
+const demoPoint = (at: number): OpsPoint => ({
+  at,
+  cpu: Math.max(0.2, wave(at, 1.6, 1.1, 17 * MIN)),
+  host_cpu: Math.max(1, wave(at, 9, 4, 23 * MIN)),
+  mem: Math.round(wave(at, 92, 6, 31 * MIN) * 2 ** 20),
+})
+function demoHistory(): OpsPoint[] {
+  const last = Math.floor(Date.now() / SAMPLE) * SAMPLE
+  const first = last - 359 * SAMPLE
+  const out: OpsPoint[] = []
+  for (let at = first; at <= last; at += SAMPLE) out.push(demoPoint(at))
+  return out
+}
+const demoDisk = () => ({ path: '/data', total: 40 * 2 ** 30, avail: Math.round(31.4 * 2 ** 30) })
+
+function demoChecks(): OpsCheck[] {
+  const ready = accounts.filter((a) => a.status === 'enabled' && a.project_id).length
+  const enabledProxies = proxies.filter((p) => p.status === 'enabled')
+  const failed = enabledProxies.filter((p) => p.check_error)
+  const channels = notifyChannels.filter((c) => c.enabled)
+  const notify: OpsCheck =
+    channels.length === 0
+      ? scheduling.tos_pause
+        ? { id: 'notify', level: 'warn', detail: '开了封禁保护但没有启用的通知渠道：号池暂停时收不到通知' }
+        : { id: 'notify', level: 'info', detail: '没有启用的通知渠道：账号被封、没号可用时收不到通知' }
+      : { id: 'notify', level: 'ok', detail: `${channels.length} 个渠道，最近发送正常` }
+  return [
+    { id: 'database', level: 'ok', detail: '读取 1 ms，用量记录写入正常' },
+    { id: 'disk', level: 'ok', detail: '剩余 31.4 GB（共 40.0 GB 的 79%）' },
+    ready
+      ? { id: 'accounts', level: 'ok', detail: `可用 ${ready} 个，共 ${accounts.length} 个` }
+      : { id: 'accounts', level: 'error', detail: accounts.length ? `没有可用账号：${accounts.length} 个账号都已停用或没同步` : '还没有账号，请求都会失败' },
+    { id: 'pool_pause', level: 'ok', detail: scheduling.tos_pause ? '未暂停，封禁保护已开启' : '未暂停' },
+    !enabledProxies.length
+      ? { id: 'proxies', level: 'ok', detail: '没有启用的代理' }
+      : failed.length
+        ? { id: 'proxies', level: 'warn', detail: `${failed.length} 个代理最近测试没通过：${failed.map((p) => p.name).join('、')}` }
+        : { id: 'proxies', level: 'ok', detail: `${enabledProxies.length} 个启用的代理最近测试都通过了` },
+    { id: 'tasks', level: 'ok', detail: '运行正常' },
+    notify,
+    { id: 'admin_auth', level: 'ok', detail: '已设置管理口令' },
+    { id: 'migrations', level: 'ok', detail: '数据库结构和当前程序一致' },
+  ]
+}
+on('GET', '/ops/checks', () => ({ checks: demoChecks() }))
+on('GET', '/ops/status', (): OpsStatus => {
+  const history = demoHistory()
+  const p = history.at(-1)!
+  return {
+    checks: demoChecks(),
+    service: {
+      version: demoVersion, deployment: 'docker', started_at: start - 3 * DAY - 5 * HOUR, go_version: 'go1.27.4', os: 'linux', arch: 'amd64', pid: 1,
+      data_dir: '/data', addrs: [':8249'], gomaxprocs: 2,
+    },
+    metrics: {
+      at: p.at,
+      process: {
+        cpu_percent: p.cpu, rss: p.mem, go_bytes: Math.round(p.mem * 0.55), heap_bytes: Math.round(p.mem * 0.3), goroutines: 41,
+        gc_cycles: 18 + Math.floor((Date.now() - start) / 40_000), fds: 23, fd_limit: 1_048_576, cores: 2,
+      },
+      host: { cpus: 2, cpu_percent: p.host_cpu, load: [0.18, 0.12, 0.09], mem_total: 4 * 2 ** 30, mem_available: Math.round(2.7 * 2 ** 30), swap_total: 0, swap_free: 0 },
+      limits: { mem_limit: 2 ** 30, mem_used: p.mem + 40 * 2 ** 20, cpu_limit: null },
+      disk: demoDisk(),
+    },
+    history,
+    sample_interval_ms: SAMPLE,
+  }
+})
+on('GET', '/ops/storage', (): OpsStorage => {
+  const usageBytes = 1_200_000 + usage.length * 900
+  return {
+    disk: demoDisk(),
+    files: [
+      { name: 'agy2api.db', dir: false, bytes: usageBytes + 600_000, mtime: Date.now() - 2 * MIN },
+      { name: 'agy2api.db-wal', dir: false, bytes: 4_120_032, mtime: Date.now() - 10_000 },
+      { name: 'agy2api.db-shm', dir: false, bytes: 32_768, mtime: Date.now() - 10_000 },
+      { name: 'agy2api.key', dir: false, bytes: 44, mtime: start - 9 * DAY },
+      { name: 'backups', dir: true, bytes: 1_510_400, files: 1, mtime: start - 3 * DAY },
+    ],
+    pages: { page_size: 4096, page_count: Math.round((usageBytes + 600_000) / 4096), free_pages: 37 },
+    tables: [
+      { name: 'usage_records', rows: usage.length, bytes: usageBytes, index_bytes: Math.round(usageBytes * 0.18) },
+      { name: 'model_prices', rows: catalog.prices.models.length, bytes: 98_304, index_bytes: 8192 },
+      { name: 'accounts', rows: accounts.length, bytes: 61_440, index_bytes: 8192 },
+      { name: 'account_cooldowns', rows: 3, bytes: 4096, index_bytes: 4096 },
+      { name: 'rejected_contexts', rows: rejectedContexts.length, bytes: 4096, index_bytes: 4096 },
+      { name: 'api_keys', rows: keys.length, bytes: 4096, index_bytes: 8192 },
+      { name: 'proxies', rows: proxies.length, bytes: 4096, index_bytes: 0 },
+      { name: 'settings', rows: 24, bytes: 8192, index_bytes: 4096 },
+      { name: 'notify_channels', rows: notifyChannels.length, bytes: 4096, index_bytes: 0 },
+      { name: 'schema_migrations', rows: 31, bytes: 4096, index_bytes: 4096 },
+    ],
+    tables_at: Date.now(),
+    retention: { ...retention },
+  }
+})
+const task = (t: Partial<OpsTask> & Pick<OpsTask, 'name' | 'interval_ms'>): OpsTask => ({
+  running: false, last_at: 0, last_duration_ms: 0, last_ok_at: 0, next_at: 0, runs: 0, failures: 0, streak: 0, can_run: false, ...t,
+})
+const demoTasks: OpsTask[] = [
+  task({ name: 'quota_refresh', interval_ms: 15 * MIN, last_at: start - 90_000, last_duration_ms: 8_400, last_note: '刷新 5 个账号', last_ok_at: start - 90_000, runs: 1 }),
+  task({ name: 'proxy_check', interval_ms: DAY, last_at: start - 60_000, last_duration_ms: 6_100, last_note: '测试 3 个代理，1 个没通过', last_ok_at: start - 60_000, runs: 1 }),
+  task({ name: 'usage_purge', interval_ms: DAY, last_at: start - 20 * HOUR, last_duration_ms: 12, last_note: '自动清理 90 天前的记录，删除 0 条', last_ok_at: start - 20 * HOUR }),
+  task({
+    name: 'price_sync', interval_ms: DAY, last_at: start - 5 * HOUR, last_note: 'Google 36 个、Anthropic 14 个价格', last_ok_at: start - 5 * HOUR,
+    next_at: start + 19 * HOUR, can_run: true,
+  }),
+  task({ name: 'update_check', interval_ms: DAY, last_at: start - MIN, last_duration_ms: 640, last_note: `最新版本 ${demoVersion}`, last_ok_at: start - MIN, next_at: start + DAY - MIN, runs: 1, can_run: true }),
+  task({
+    name: 'hub_version', interval_ms: 3 * HOUR, last_at: start - 90_000, last_duration_ms: 920, last_note: '官方最新 2.35.2，UA 声明 2.35.2', last_ok_at: start - 90_000,
+    next_at: start + 3 * HOUR - 90_000, runs: 1, can_run: true,
+  }),
+]
+// 每分钟、每小时检查的任务，下次检查按现在往后算；关了自动清理时用量清理停用。
+function tasksView() {
+  const now = Date.now()
+  const nextOf: Record<string, number> = { quota_refresh: MIN - (now % MIN), proxy_check: HOUR - (now % HOUR), usage_purge: HOUR - (now % HOUR) }
+  for (const t of demoTasks) {
+    if (t.name in nextOf) t.next_at = now + nextOf[t.name]!
+    if (t.name === 'usage_purge') t.disabled = retention.enabled ? undefined : '已关闭自动清理（设置 → 数据）'
+  }
+  return { tasks: demoTasks }
+}
+on('GET', '/ops/tasks', tasksView)
+on('POST', '/ops/tasks/([a-z_]+)/run', async (m) => {
+  const t = demoTasks.find((x) => x.name === m[1]) ?? fail(404, '没有这个任务')
+  if (!t.can_run) fail(400, '这个任务不能手动运行')
+  const began = Date.now()
+  await sleep(between(400, 900))
+  Object.assign(t, { last_at: began, last_ok_at: began, last_duration_ms: Date.now() - began, runs: t.runs + 1, streak: 0, last_error: undefined })
+  return tasksView()
 })
 
 // demoRequest 应答一个管理端请求：口令不是 demo 时返回 401，和真实服务一样；其它错误返回 { error }。

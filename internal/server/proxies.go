@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shiceai/agy2api/internal/antigravity"
@@ -384,14 +385,15 @@ func (s *Service) adminCheckProxies(w http.ResponseWriter, r *http.Request) {
 		}
 		proxies = picked
 	}
-	s.checkProxies(r.Context(), proxies, false)
+	_ = s.checkProxies(r.Context(), proxies, false)
 	s.writeProxies(w, r)
 }
 
 // checkProxies 并发测试代理（出口和延迟）并记下结果。
-func (s *Service) checkProxies(ctx context.Context, proxies []*store.Proxy, background bool) {
+func (s *Service) checkProxies(ctx context.Context, proxies []*store.Proxy, background bool) (failed int) {
 	sem := make(chan struct{}, proxyCheckParallel)
 	var wg sync.WaitGroup
+	var failures atomic.Int32
 	for _, p := range proxies {
 		wg.Add(1)
 		sem <- struct{}{}
@@ -400,6 +402,7 @@ func (s *Service) checkProxies(ctx context.Context, proxies []*store.Proxy, back
 			defer func() { <-sem }()
 			c := testProxy(ctx, p.URL)
 			if c.Error != "" {
+				failures.Add(1)
 				slog.WarnContext(ctx, "代理测试没通过", "proxy_id", p.ID, "name", proxyLabel(p), "err", c.Error)
 				// 后台测试发现原来正常的代理坏了：通知（手动测试的结果管理端当场就能看到）。
 				if background && p.CheckedAt > 0 && p.CheckError == "" {
@@ -417,6 +420,7 @@ func (s *Service) checkProxies(ctx context.Context, proxies []*store.Proxy, back
 		}(p)
 	}
 	wg.Wait()
+	return int(failures.Load())
 }
 
 // adminSetProxiesStatus 启用或停用代理（ids 一个或多个）。停用的代理不参与自动分配，绑定它的账号暂停调度，

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, useTemplateRef, watch } from 'vue'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import TierSettings from '@/components/settings/TierSettings.vue'
 import ModelAliasSettings from '@/components/settings/ModelAliasSettings.vue'
@@ -39,7 +39,7 @@ function revealActiveTab() {
 onMounted(revealActiveTab)
 watch(tab, revealActiveTab)
 
-// 手机上没有侧边栏，版本号放在设置页最底部。
+// 手机上没有侧边栏，版本号和运维页的入口放在设置页最底部。
 const version = useVersion()
 </script>
 
@@ -72,14 +72,17 @@ const version = useVersion()
     <TabsContent value="prices"><PriceSettings /></TabsContent>
     <TabsContent value="data"><DataSettings /></TabsContent>
     <TabsContent value="notify"><NotifySettings /></TabsContent>
-    <!-- 手机上没有侧边栏：版本号放在这里（桌面在侧边栏顶部、名称下面），点开版本弹窗 -->
-    <button
-      v-if="version"
-      type="button"
-      class="self-start rounded-sm text-left text-xs text-muted-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 md:hidden"
-      @click="openVersionDialog"
-    >
-      {{ appName }} {{ version.version }}<span v-if="version.update" class="text-emerald-700 dark:text-emerald-400"> · 有新版本 {{ version.update }}</span>
-    </button>
+    <!-- 手机上没有侧边栏：版本号放在这里（桌面在侧边栏顶部、名称下面），点开版本弹窗；旁边是运维页的入口（底栏放不下） -->
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground md:hidden">
+      <button
+        v-if="version"
+        type="button"
+        class="rounded-sm text-left underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
+        @click="openVersionDialog"
+      >
+        {{ appName }} {{ version.version }}<span v-if="version.update" class="text-emerald-700 dark:text-emerald-400"> · 有新版本 {{ version.update }}</span>
+      </button>
+      <RouterLink to="/ops" class="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">运维</RouterLink>
+    </div>
   </Tabs>
 </template>

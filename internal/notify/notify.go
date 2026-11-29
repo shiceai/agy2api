@@ -27,6 +27,7 @@ const (
 	EventPoolPause          = "pool_pause"          // 号池暂停开始、结束
 	EventProxyFailed        = "proxy_failed"        // 代理后台测试失败
 	EventNewVersion         = "new_version"         // 有新版本
+	EventDiskLow            = "disk_low"            // 数据目录所在磁盘的剩余空间不足
 	eventTest               = "test"                // 管理端的发送测试，不受开关限制
 )
 
@@ -39,6 +40,7 @@ var defaultEvents = map[string]bool{
 	EventPoolPause:          true,
 	EventProxyFailed:        false,
 	EventNewVersion:         false,
+	EventDiskLow:            true,
 }
 
 // Settings 是通知设置：哪些事件要通知、实例名称、显示时间用的时区。

@@ -796,7 +796,15 @@ export interface RetentionView {
 // 告警通知（设置 → 通知）。
 export type NotifyChannelType = 'webhook' | 'dingtalk' | 'feishu' | 'wecom' | 'telegram'
 // NotifyEvent 是可通知的事件，也是 NotifySettings.events 的键。
-export type NotifyEvent = 'account_banned' | 'token_invalid' | 'validation_required' | 'no_account' | 'pool_pause' | 'proxy_failed' | 'new_version'
+export type NotifyEvent =
+  | 'account_banned'
+  | 'token_invalid'
+  | 'validation_required'
+  | 'no_account'
+  | 'pool_pause'
+  | 'proxy_failed'
+  | 'new_version'
+  | 'disk_low'
 // NotifySettings 是通知设置：各事件开关、实例名称（写进每条通知，区分多套部署）、显示时间用的时区（保存时取浏览器时区）。
 export interface NotifySettings {
   events: Partial<Record<NotifyEvent, boolean>>
@@ -820,4 +828,122 @@ export interface NotifyChannel {
   last_sent_at: number
   last_error: string
   created_at: number
+}
+
+// 运维页（/api/admin/ops/*）。体检结论：正常、提示（不影响服务）、警告、错误；名称和"去处理"的链接按 id 由前端给（见 lib/ops.ts）。
+export type OpsCheckLevel = 'ok' | 'info' | 'warn' | 'error'
+export interface OpsCheck {
+  id: string
+  level: OpsCheckLevel
+  detail: string
+}
+export interface OpsChecksView {
+  checks: OpsCheck[]
+}
+// 进程、主机、cgroup 限额、磁盘的指标。读不到的为 null（页面显示"不可用"），非 Linux 没有 host 和 limits。
+export interface OpsProcess {
+  cpu_percent: number | null
+  rss: number | null
+  go_bytes: number
+  heap_bytes: number
+  goroutines: number
+  gc_cycles: number
+  fds: number | null
+  fd_limit: number | null
+  cores: number
+}
+export interface OpsHost {
+  cpus: number
+  cpu_percent: number | null
+  load: [number, number, number]
+  mem_total: number
+  mem_available: number
+  swap_total: number
+  swap_free: number
+}
+export interface OpsLimits {
+  mem_limit: number | null
+  mem_used: number | null
+  cpu_limit: number | null
+}
+export interface OpsDisk {
+  path: string
+  total: number
+  avail: number
+}
+export interface OpsMetrics {
+  at: number
+  process: OpsProcess
+  host?: OpsHost
+  limits?: OpsLimits
+  disk?: OpsDisk
+}
+// OpsPoint 是趋势图的一个点：进程 CPU、主机 CPU（百分比，第一次采样或读不到时为 null）和进程内存（字节）。
+export interface OpsPoint {
+  at: number
+  cpu: number | null
+  host_cpu: number | null
+  mem: number
+}
+export interface OpsService {
+  version: string
+  base_version?: string
+  deployment: 'docker' | 'systemd' | 'binary'
+  started_at: number
+  go_version: string
+  os: string
+  arch: string
+  pid: number
+  data_dir: string
+  addrs: string[]
+  gomaxprocs: number
+}
+export interface OpsStatus {
+  checks: OpsCheck[]
+  service: OpsService
+  metrics: OpsMetrics
+  history: OpsPoint[]
+  sample_interval_ms: number
+}
+// OpsFile 是数据目录第一层的一项：子目录给里面文件的合计。
+export interface OpsFile {
+  name: string
+  dir: boolean
+  bytes: number
+  files?: number
+  mtime: number
+}
+export interface OpsTable {
+  name: string
+  rows: number
+  bytes: number
+  index_bytes: number
+}
+export interface OpsStorage {
+  disk: OpsDisk | null
+  files: OpsFile[]
+  pages: { page_size: number; page_count: number; free_pages: number }
+  tables: OpsTable[]
+  tables_at: number
+  retention: RetentionSettings
+}
+// OpsTask 是一个后台任务的运行情况（启动以来，只在内存里）。时间是 Unix 毫秒，没有时为 0。
+export interface OpsTask {
+  name: string
+  interval_ms: number
+  disabled?: string
+  running: boolean
+  last_at: number
+  last_duration_ms: number
+  last_error?: string
+  last_note?: string
+  last_ok_at: number
+  next_at: number
+  runs: number
+  failures: number
+  streak: number
+  can_run: boolean
+}
+export interface OpsTasksView {
+  tasks: OpsTask[]
 }

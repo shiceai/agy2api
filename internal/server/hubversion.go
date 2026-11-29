@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -36,6 +38,7 @@ func (s *Service) startHubVersionCheck() {
 	s.bg.Add(1)
 	go func() {
 		defer s.bg.Done()
+		s.tasks.Get(taskHubVersion).SetNext(time.Now().Add(hubVersionCheckDelay))
 		t := time.NewTimer(hubVersionCheckDelay)
 		defer t.Stop()
 		for {
@@ -43,19 +46,33 @@ func (s *Service) startHubVersionCheck() {
 			case <-s.bgStop:
 				return
 			case <-t.C:
-				s.refreshUABuilds()
-				s.checkHubVersion()
+				_ = s.runHubCheck()
+				s.tasks.Get(taskHubVersion).SetNext(time.Now().Add(hubVersionCheckInterval))
 				t.Reset(hubVersionCheckInterval)
 			}
 		}
 	}()
 }
 
+// runHubCheck 刷新 UA 构建表、查一次官方最新版本，结果记进运维页的后台任务。
+func (s *Service) runHubCheck() error {
+	done := s.tasks.Get(taskHubVersion).Begin()
+	uaErr := s.refreshUABuilds()
+	latest, hubErr := s.checkHubVersion()
+	var note string
+	if latest != "" {
+		note = "官方最新 " + latest + "，UA 声明 " + antigravity.LatestShippedHubVersion()
+	}
+	err := errors.Join(hubErr, uaErr)
+	done(note, err)
+	return err
+}
+
 // refreshUABuilds 从仓库拉取 ua-builds.json 刷新 UA 的 (版本, CL) 表；失败或内容无效时保留当前表。
 // 关闭刷新或配置了统一 UserAgent 时不做（统一 UA 下活动表不参与派生）。
-func (s *Service) refreshUABuilds() {
+func (s *Service) refreshUABuilds() error {
 	if !s.cfg.UABuildsRefresh || s.cfg.UserAgent != "" {
-		return
+		return nil
 	}
 	url := s.cfg.UABuildsURL
 	if url == "" {
@@ -66,26 +83,27 @@ func (s *Service) refreshUABuilds() {
 	builds, err := antigravity.FetchRemoteBuilds(ctx, &http.Client{Timeout: hubVersionFetchTimeout}, url)
 	if err != nil {
 		slog.WarnContext(ctx, "拉取 ua-builds 失败", "err", err)
-		return
+		return fmt.Errorf("拉取 UA 构建表失败：%w", err)
 	}
 	before := antigravity.LatestShippedHubVersion()
 	if err := antigravity.SetActiveBuilds(builds); err != nil {
 		slog.WarnContext(ctx, "ua-builds 内容无效，保留当前 UA 构建表", "err", err)
-		return
+		return fmt.Errorf("UA 构建表内容无效：%w", err)
 	}
 	if after := antigravity.LatestShippedHubVersion(); after != before {
 		slog.InfoContext(ctx, "UA 声明版本更新", "from", before, "to", after)
 	}
+	return nil
 }
 
-// checkHubVersion 查一次官方最新版本并记下来；失败只记日志，保留上次的结果。
-func (s *Service) checkHubVersion() {
+// checkHubVersion 查一次官方最新版本并记下来，返回查到的版本；失败记日志并返回错误，保留上次的结果。
+func (s *Service) checkHubVersion() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), hubVersionFetchTimeout)
 	defer cancel()
 	v, err := antigravity.FetchLatestHubVersion(ctx, &http.Client{Timeout: hubVersionFetchTimeout})
 	if err != nil {
 		slog.WarnContext(ctx, "查官方 Antigravity 版本失败", "err", err)
-		return
+		return "", fmt.Errorf("查官方版本失败：%w", err)
 	}
 	s.hubVersionMu.Lock()
 	s.hubVersion = v
@@ -94,6 +112,7 @@ func (s *Service) checkHubVersion() {
 	if antigravity.HubVersionNewer(v, antigravity.LatestShippedHubVersion()) {
 		slog.InfoContext(ctx, "官方 Antigravity 客户端已更新，构建表还没跟进", "latest", v, "shipped", antigravity.LatestShippedHubVersion())
 	}
+	return v, nil
 }
 
 // hubView 返回官方客户端版本情况，供 systemView 使用。

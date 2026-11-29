@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/shiceai/agy2api/internal/ops"
 )
 
 // Repo 是发布新版本的 GitHub 仓库。
@@ -113,6 +115,8 @@ type Manager struct {
 	wg     sync.WaitGroup
 
 	checkMu sync.Mutex // 同一时刻只查一次
+	// task 记每次检查的结果（运维页的后台任务），SetTask 在 Start 之前设置，可为 nil。
+	task *ops.Task
 
 	mu        sync.Mutex
 	latest    *Release
@@ -168,6 +172,21 @@ func New(opts Options) (*Manager, error) {
 	return m, nil
 }
 
+// checkInterval 是后台检查新版本的间隔。
+const checkInterval = 24 * time.Hour
+
+// SetTask 设置记检查结果的任务（运维页的后台任务），在 Start 之前调用。
+func (m *Manager) SetTask(t *ops.Task) {
+	t.SetInterval(checkInterval)
+	switch {
+	case !m.opts.Enabled:
+		t.SetDisabled("已关闭在线升级（AGY2API_UPDATE=off）")
+	case !IsRelease(m.opts.Version):
+		t.SetDisabled("开发构建不检查新版本")
+	}
+	m.task = t
+}
+
 // Start 启动后台检查：启动一分钟后查一次，之后每天一次。
 func (m *Manager) Start() {
 	if !m.canCheck() {
@@ -176,6 +195,7 @@ func (m *Manager) Start() {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		m.task.SetNext(time.Now().Add(time.Minute))
 		t := time.NewTimer(time.Minute)
 		defer t.Stop()
 		for {
@@ -189,7 +209,8 @@ func (m *Manager) Start() {
 				slog.Warn("检查新版本失败", "err", err)
 			}
 			cancel()
-			t.Reset(24 * time.Hour)
+			m.task.SetNext(time.Now().Add(checkInterval))
+			t.Reset(checkInterval)
 		}
 	}()
 }
@@ -236,7 +257,13 @@ func (m *Manager) Check(ctx context.Context, maxAge time.Duration) error {
 	if fresh {
 		return nil
 	}
+	done := m.task.Begin()
 	rel, err := m.fetchLatest(ctx)
+	if err != nil {
+		done("", err)
+	} else {
+		done("最新版本 "+rel.Version, nil)
+	}
 	m.mu.Lock()
 	m.checkedAt = time.Now().UnixMilli()
 	if err != nil {

@@ -26,6 +26,33 @@ type usageWriter struct {
 	// mu 保护 closed 和关闭 queue，保证关闭后不会再往 queue 里写。
 	mu     sync.RWMutex
 	closed bool
+
+	// statMu 保护 stat：写入情况，运维页的数据库体检用。
+	statMu sync.Mutex
+	stat   UsageWriteStatus
+}
+
+// UsageWriteStatus 是用量记录写入的情况：启动以来写入失败、丢弃（队列满、正在关闭）的条数，最近一次失败的原因和时间，
+// 最近一次写入成功的时间。
+type UsageWriteStatus struct {
+	Failed      int64
+	Dropped     int64
+	LastError   string
+	LastErrorAt time.Time
+	LastOKAt    time.Time
+}
+
+// UsageWriteStatus 返回用量记录写入的情况。
+func (r *Relay) UsageWriteStatus() UsageWriteStatus {
+	r.usage.statMu.Lock()
+	defer r.usage.statMu.Unlock()
+	return r.usage.stat
+}
+
+func (w *usageWriter) dropped() {
+	w.statMu.Lock()
+	w.stat.Dropped++
+	w.statMu.Unlock()
 }
 
 func newUsageWriter(st *store.Store) *usageWriter {
@@ -44,12 +71,14 @@ func (w *usageWriter) Enqueue(rec *store.UsageRecord) {
 	defer w.mu.RUnlock()
 	if w.closed {
 		slog.Error("服务正在关闭，丢弃用量记录", "request_id", rec.RequestID)
+		w.dropped()
 		return
 	}
 	select {
 	case w.queue <- rec:
 	default:
 		slog.Error("用量写入队列已满，丢弃记录", "request_id", rec.RequestID)
+		w.dropped()
 	}
 }
 
@@ -93,7 +122,16 @@ func (w *usageWriter) run() {
 func (w *usageWriter) flush(batch []*store.UsageRecord) {
 	ctx, cancel := context.WithTimeout(context.Background(), usageFlushTimeout)
 	defer cancel()
-	if err := w.store.InsertUsage(ctx, batch...); err != nil {
+	err := w.store.InsertUsage(ctx, batch...)
+	w.statMu.Lock()
+	if err != nil {
+		w.stat.Failed += int64(len(batch))
+		w.stat.LastError, w.stat.LastErrorAt = err.Error(), time.Now()
+	} else {
+		w.stat.LastOKAt = time.Now()
+	}
+	w.statMu.Unlock()
+	if err != nil {
 		ids := make([]string, len(batch))
 		for i, r := range batch {
 			ids[i] = r.RequestID
