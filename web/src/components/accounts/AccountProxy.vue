@@ -6,7 +6,7 @@ import { fmtShortTime } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import DotBadge from '@/components/DotBadge.vue'
 
-// 账号绑定的代理：显示出口（没测试过时显示代理名），没绑的显示"直连"；代理停用了显示"代理已停用"，
+// 账号绑定的代理：显示出口（没测试过时显示代理名），没绑的显示"直连"；代理停用了显示"已停用"（都在"代理"列或"代理"字样后面），
 // 代理连不上、暂停调度中时显示"代理故障"（这两种情况账号都不参与调度）。
 const props = defineProps<{ account: Account }>()
 
@@ -21,7 +21,7 @@ const text = computed(() => {
 <template>
   <Tooltip v-if="disabled">
     <TooltipTrigger as-child>
-      <span class="cursor-default"><DotBadge tone="muted">代理已停用</DotBadge></span>
+      <span class="cursor-default"><DotBadge tone="muted">已停用</DotBadge></span>
     </TooltipTrigger>
     <TooltipContent>{{ account.proxy?.name }} 已停用，这个账号暂停调度；在代理页启用，或给账号换代理</TooltipContent>
   </Tooltip>

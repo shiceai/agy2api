@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RefreshCw, Stethoscope } from '@lucide/vue'
 import { api, type Account, type AccountGroup, type AccountStats, type Proxy } from '@/api/client'
-import { tagDelimiter, tagMaxLength } from '@/lib/groups'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import SuggestTagsInput from '@/components/SuggestTagsInput.vue'
+import AccountGroupPicker from './AccountGroupPicker.vue'
+import AccountTagsPicker from './AccountTagsPicker.vue'
 import { cn, fmtAgo, fmtDuration, fmtNum, fmtRemaining, fmtShortTime, fmtSpan, fmtTime } from '@/lib/utils'
 import { quotaStale } from '@/lib/quota'
 import { fmtCost } from '@/lib/cost'
@@ -20,9 +19,7 @@ import SegmentedControl from '@/components/SegmentedControl.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import UsageDetailDialog from '@/components/usage/UsageDetailDialog.vue'
 import ProbeDialog from './ProbeDialog.vue'
-import AccountProxy from './AccountProxy.vue'
-import ProxyChoiceSelect from '@/components/proxies/ProxyChoiceSelect.vue'
-import { choiceOf, proxyValue } from '@/lib/proxy'
+import AccountProxyPicker from './AccountProxyPicker.vue'
 
 // 账号详情：在账号列表点邮箱打开（右侧面板，手机上占满）。先是当前状态（额度、冷却），再是所选时间范围内的
 // 调用情况（按每次上游尝试统计：次数、成功率、平均耗时、各模型明细、最近错误，错误可打开调用详情），最后是账号信息。
@@ -99,95 +96,7 @@ const concurrencyText = computed(() =>
   shown.value?.max_concurrency ? String(shown.value.max_concurrency) : `${props.defaultConcurrency}（跟随全局）`,
 )
 
-// 分组就地修改：选一个分组或未分组。换账号时退出编辑。
-const editingGroup = ref(false)
-const groupChoice = ref('0')
-const groupError = ref('')
-const savingGroup = ref(false)
-const groupText = computed(() => props.groups.find((g) => g.id === shown.value?.group_id)?.name ?? '未分组')
-watch(
-  () => account.value?.id,
-  () => (editingGroup.value = false),
-)
-function editGroup() {
-  groupChoice.value = String(shown.value?.group_id ?? 0)
-  groupError.value = ''
-  editingGroup.value = true
-}
-async function saveGroup() {
-  const a = shown.value
-  if (!a) return
-  savingGroup.value = true
-  try {
-    await api.put(`/api/admin/accounts/${a.id}/settings`, { group_id: Number(groupChoice.value) })
-    editingGroup.value = false
-    emit('changed')
-  } catch (e) {
-    groupError.value = (e as Error).message
-  } finally {
-    savingGroup.value = false
-  }
-}
-
-// 标签就地修改：整体替换。换账号时退出编辑。
-const editingTags = ref(false)
-const tagsInput = ref<string[]>([])
-const tagsError = ref('')
-const savingTags = ref(false)
-watch(
-  () => account.value?.id,
-  () => (editingTags.value = false),
-)
-function editTags() {
-  tagsInput.value = [...(shown.value?.tags ?? [])]
-  tagsError.value = ''
-  editingTags.value = true
-  nextTick(() => document.getElementById('account-tags')?.focus())
-}
-async function saveTags() {
-  const a = shown.value
-  if (!a) return
-  savingTags.value = true
-  try {
-    await api.put(`/api/admin/accounts/${a.id}/settings`, { tags: tagsInput.value })
-    editingTags.value = false
-    emit('changed')
-  } catch (e) {
-    tagsError.value = (e as Error).message
-  } finally {
-    savingTags.value = false
-  }
-}
-
 // 并发上限就地修改：留空表示跟随全局默认值（设置 → 账号调度）。换账号时退出编辑。
-// 账号信息里就地改绑代理（直连或某个代理）。
-const editingProxy = ref(false)
-const proxyChoice = ref('none')
-const proxyError = ref('')
-const savingProxy = ref(false)
-watch(
-  () => account.value?.id,
-  () => (editingProxy.value = false),
-)
-function editProxy() {
-  proxyChoice.value = shown.value?.proxy ? proxyValue(shown.value.proxy.id) : 'none'
-  proxyError.value = ''
-  editingProxy.value = true
-}
-async function saveProxy() {
-  const a = shown.value
-  if (!a) return
-  savingProxy.value = true
-  try {
-    await api.put(`/api/admin/accounts/${a.id}/proxy`, { proxy_id: choiceOf(proxyChoice.value).proxy_id ?? 0 })
-    editingProxy.value = false
-    emit('changed')
-  } catch (e) {
-    proxyError.value = (e as Error).message
-  } finally {
-    savingProxy.value = false
-  }
-}
 
 // 每周额度开关就地修改：跟随全局（设置 → 账号调度 → 额度）、开、关。开启后服务端立即拉一次。
 type WeeklyMode = '' | 'on' | 'off'
@@ -391,56 +300,11 @@ async function saveConcurrency() {
             <section class="py-5">
               <h3 class="mb-2.5 text-sm font-semibold">账号信息</h3>
               <dl class="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
-                <dt :class="['text-muted-foreground', editingGroup && 'pt-1.5']">分组</dt>
-                <dd>
-                  <div v-if="!editingGroup" class="flex items-center gap-3">
-                    <span :class="!shown.group_id && 'text-muted-foreground'">{{ groupText }}</span>
-                    <Button variant="link" size="xs" class="h-auto px-0" @click="editGroup">修改</Button>
-                  </div>
-                  <form v-else class="space-y-1.5" @submit.prevent="saveGroup">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <Select v-model="groupChoice">
-                        <SelectTrigger size="sm" class="w-44" aria-label="分组"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem v-for="g in groups" :key="g.id" :value="String(g.id)">{{ g.name }}</SelectItem>
-                          <SelectItem value="0">未分组</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <Button type="submit" size="sm" :disabled="savingGroup">保存</Button>
-                      <Button type="button" variant="ghost" size="sm" @click="editingGroup = false">取消</Button>
-                    </div>
-                    <p class="text-xs text-muted-foreground">
-                      {{ groups.length ? '选了可用分组的 Key 只用对应分组的账号。' : '还没有分组，在账号页顶部"分组"里新建。' }}
-                    </p>
-                    <p v-if="groupError" class="text-xs text-destructive">{{ groupError }}</p>
-                  </form>
-                </dd>
-                <dt :class="['text-muted-foreground', editingTags && 'pt-1.5']">标签</dt>
-                <dd>
-                  <div v-if="!editingTags" class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                    <div v-if="shown.tags?.length" class="flex flex-wrap gap-1.5">
-                      <span v-for="t in shown.tags" :key="t" class="rounded-md bg-secondary px-1.5 py-0.5 text-xs">{{ t }}</span>
-                    </div>
-                    <span v-else class="text-muted-foreground">—</span>
-                    <Button variant="link" size="xs" class="h-auto px-0" @click="editTags">修改</Button>
-                  </div>
-                  <form v-else class="space-y-1.5" @submit.prevent="saveTags">
-                    <SuggestTagsInput
-                      id="account-tags"
-                      v-model="tagsInput"
-                      :suggestions="tagSuggestions"
-                      :delimiter="tagDelimiter"
-                      :maxlength="tagMaxLength"
-                      placeholder="输入后回车"
-                    />
-                    <div class="flex items-center gap-2">
-                      <Button type="submit" size="sm" :disabled="savingTags">保存</Button>
-                      <Button type="button" variant="ghost" size="sm" @click="editingTags = false">取消</Button>
-                    </div>
-                    <p class="text-xs text-muted-foreground">只用来筛选和备注，不影响调度；最多 10 个。</p>
-                    <p v-if="tagsError" class="text-xs text-destructive">{{ tagsError }}</p>
-                  </form>
-                </dd>
+                <!-- 分组、标签：点击弹出选择器，选了立即保存（和账号列表一样） -->
+                <dt class="text-muted-foreground">分组</dt>
+                <dd><AccountGroupPicker :account="shown" :groups="groups" :class="shown.group_id && '-ml-1.5'" @changed="emit('changed')" /></dd>
+                <dt class="text-muted-foreground">标签</dt>
+                <dd><AccountTagsPicker :account="shown" :suggestions="tagSuggestions" @changed="emit('changed')" /></dd>
                 <dt class="text-muted-foreground">项目</dt>
                 <dd class="wrap-anywhere">{{ shown.project_id || '—' }}</dd>
                 <template v-if="shown.user_project_id">
@@ -479,22 +343,10 @@ async function saveConcurrency() {
                     <p v-if="concurrencyError" class="text-xs text-destructive">{{ concurrencyError }}</p>
                   </form>
                 </dd>
-                <dt :class="['text-muted-foreground', editingProxy && 'pt-1.5']">代理</dt>
-                <dd>
-                  <div v-if="!editingProxy" class="flex items-center gap-3">
-                    <AccountProxy :account="shown" />
-                    <span v-if="shown.proxy" class="truncate text-muted-foreground">{{ shown.proxy.name }}</span>
-                    <Button variant="link" size="xs" class="h-auto px-0" @click="editProxy">修改</Button>
-                  </div>
-                  <form v-else class="space-y-1.5" @submit.prevent="saveProxy">
-                    <ProxyChoiceSelect v-model="proxyChoice" :proxies="proxies" />
-                    <div class="flex items-center gap-2">
-                      <Button type="submit" size="sm" :disabled="savingProxy">保存</Button>
-                      <Button type="button" variant="ghost" size="sm" @click="editingProxy = false">取消</Button>
-                    </div>
-                    <p class="text-xs text-muted-foreground">这个账号的所有请求都经它出网，代理连不上时不会改成直连。</p>
-                    <p v-if="proxyError" class="text-xs text-destructive">{{ proxyError }}</p>
-                  </form>
+                <dt class="text-muted-foreground">代理</dt>
+                <dd class="flex min-w-0 items-center gap-2">
+                  <AccountProxyPicker :account="shown" :proxies="proxies" class="-ml-1.5" @changed="emit('changed')" />
+                  <span v-if="shown.proxy" class="truncate text-muted-foreground">{{ shown.proxy.name }}</span>
                 </dd>
                 <dt :class="['text-muted-foreground', editingWeekly && 'pt-1.5']">每周额度</dt>
                 <dd>

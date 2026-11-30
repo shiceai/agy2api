@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, Ellipsis, FileText, FolderInput, Folders, Minus, Network, RefreshCw, Tag, Trash2, Plus, Power, PowerOff } from '@lucide/vue'
+import { Check, Ellipsis, FileText, Stethoscope, FolderInput, Folders, Minus, Network, RefreshCw, Tag, Trash2, Plus, Power, PowerOff } from '@lucide/vue'
 import { toast, type ExternalToast } from 'vue-sonner'
 import {
   api,
@@ -30,7 +30,8 @@ import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableR
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import ColumnSettings from '@/components/ColumnSettings.vue'
 import CooldownBadge from '@/components/CooldownBadge.vue'
-import AccountLabels from '@/components/accounts/AccountLabels.vue'
+import AccountGroupPicker from '@/components/accounts/AccountGroupPicker.vue'
+import AccountTagsPicker from '@/components/accounts/AccountTagsPicker.vue'
 import LoadError from '@/components/LoadError.vue'
 import PageActions from '@/components/PageActions.vue'
 import PoolPauseAlert from '@/components/PoolPauseAlert.vue'
@@ -41,7 +42,8 @@ import PlanBadge from '@/components/PlanBadge.vue'
 import QuotaSummary from '@/components/QuotaSummary.vue'
 import AddAccountDialog from '@/components/accounts/AddAccountDialog.vue'
 import AccountSheet from '@/components/accounts/AccountSheet.vue'
-import AccountProxy from '@/components/accounts/AccountProxy.vue'
+import AccountProxyPicker from '@/components/accounts/AccountProxyPicker.vue'
+import ProbeDialog from '@/components/accounts/ProbeDialog.vue'
 import AssignProxyDialog from '@/components/accounts/AssignProxyDialog.vue'
 import BatchTagsDialog from '@/components/accounts/BatchTagsDialog.vue'
 import GroupsDialog from '@/components/accounts/GroupsDialog.vue'
@@ -60,21 +62,23 @@ function hubVersion(ua: string): string {
 }
 const accounts = ref<Account[]>([])
 // 宽屏表格的可选列：显示哪些、什么顺序在"显示列"里设置，存在浏览器本地。勾选框、账号和操作列固定。
-// 名称（详情顶部有）、项目、客户端默认隐藏，常见宽度下表格放得下。分组和标签不单独占列，放在账号列的邮箱下面
-// （AccountLabels）：行本来就因为额度占两行，不增加行高，也不占表格宽度。
+// 账号列：邮箱后面是套餐胶囊，下面是标签（标签多少、长短不定，放在会伸缩的账号列里；行本来就因为额度占两行）。
+// 名称（详情顶部有）、项目、客户端、模型数（详情里有）默认隐藏，常见宽度下表格放得下。
+// 短值的列（分组、状态、额度、并发、代理、最近同步、模型数）居中；名称、项目、客户端这类长文字靠左。
+// 本地存储的键带版本：改默认的列和顺序时升级，让新默认生效（自己调过的要重新调一次）。
 const columnDefs: ColumnDef[] = [
   { key: 'name', label: '名称', defaultVisible: false },
-  { key: 'plan', label: '套餐', defaultVisible: true },
+  { key: 'group', label: '分组', defaultVisible: true },
+  { key: 'status', label: '状态', defaultVisible: true },
   { key: 'quota', label: '额度', defaultVisible: true },
   { key: 'project', label: '项目', defaultVisible: false },
   { key: 'client', label: '客户端', defaultVisible: false },
-  { key: 'models', label: '模型', defaultVisible: true },
+  { key: 'models', label: '模型', defaultVisible: false },
   { key: 'concurrency', label: '并发', defaultVisible: true },
-  { key: 'status', label: '状态', defaultVisible: true },
   { key: 'proxy', label: '代理', defaultVisible: true },
   { key: 'synced', label: '最近同步', defaultVisible: true },
 ]
-const columns = useColumnPrefs('agy2api_accounts_columns_v1', columnDefs)
+const columns = useColumnPrefs('agy2api_accounts_columns_v3', columnDefs)
 // 实时并发：轮询 /api/admin/live，账号列显示"当前 / 上限"。离开页面自动停。
 const live = useLive()
 // 账号此刻进行中的生成请求数：/live 取到后以它为准（没有的账号就是 0），还没取到时用列表里带的快照。
@@ -105,7 +109,6 @@ const showList = computed(() => !loadError.value || accounts.value.length > 0)
 // 账号分组（筛选、详情里改分组、批量设置分组）和所有账号上的标签（筛选、联想）。
 const groups = ref<AccountGroup[]>([])
 const tags = computed(() => allTags(accounts.value))
-const groupName = (id: number) => groups.value.find((g) => g.id === id)?.name ?? ''
 
 // 按状态筛选（和概览的号池状态一致，概览点过来时带 ?state=），按分组（?group=，none 是未分组）、标签（?tag=）筛选：
 // 筛选写进地址，刷新后保持；勾选和批量操作只作用于筛出的账号。
@@ -155,9 +158,6 @@ function setFilter(key: 'state' | 'group' | 'tag', v: string) {
   const ids = new Set(visible.value.map((a) => a.id))
   selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
 }
-// 表格里点分组、标签筛选，再点一次取消。
-const filterGroup = (a: Account) => setFilter('group', activeGroup.value === String(a.group_id) ? '' : String(a.group_id))
-const filterTag = (t: string) => setFilter('tag', activeTag.value.toLowerCase() === t.toLowerCase() ? '' : t)
 // Select 的选项不能是空串：不筛用 all。
 const groupSelect = computed({ get: () => activeGroup.value || 'all', set: (v: string) => setFilter('group', v === 'all' ? '' : v) })
 const tagSelect = computed({ get: () => activeTag.value || 'all', set: (v: string) => setFilter('tag', v === 'all' ? '' : v) })
@@ -173,6 +173,13 @@ const showAdd = ref(false)
 // 代理列表：添加账号、分配代理、详情改绑时选。
 const proxies = ref<Proxy[]>([])
 const showAssign = ref(false)
+// 操作栏的"检测"：检测弹窗和要检测的账号（关掉后保留，淡出动画里不变空）。
+const probeOpen = ref(false)
+const probeAccount = ref<Account | null>(null)
+function openProbe(a: Account) {
+  probeAccount.value = a
+  probeOpen.value = true
+}
 // 分组管理、批量设置分组、批量编辑标签的弹窗。
 const showGroups = ref(false)
 const showSetGroup = ref(false)
@@ -421,13 +428,16 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
           @update:model-value="(v) => check(a.id, v)"
         />
         <div class="min-w-0 flex-1 space-y-1.5">
-          <button type="button" :class="['block max-w-full truncate text-left text-sm', emailLink]" @click="detail = a">{{ a.email }}</button>
-          <AccountLabels :account="a" :group="groupName(a.group_id)" @group="filterGroup(a)" @tag="filterTag" />
+          <div class="flex min-w-0 items-center gap-2">
+            <button type="button" :class="['min-w-0 truncate text-left text-sm', emailLink]" @click="detail = a">{{ a.email }}</button>
+            <PlanBadge :subscription="a.subscription" compact />
+          </div>
+          <AccountTagsPicker :account="a" :suggestions="tags" @changed="load" />
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <StatusBadge :enabled="a.status === 'enabled'" />
             <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
             <CooldownBadge v-if="a.cooldowns?.length" :cooldowns="a.cooldowns" />
-            <span v-if="a.subscription" class="text-foreground"><PlanBadge :subscription="a.subscription" /></span>
+            <span class="inline-flex min-w-0 items-center gap-0.5"><span v-if="a.group_id" class="shrink-0">分组</span><AccountGroupPicker :account="a" :groups="groups" @changed="load" /></span>
             <span>{{ a.model_count }} 个模型</span>
             <span>
               并发
@@ -435,7 +445,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
               / {{ warmupOf(a) ? limitOf(a) : a.max_concurrency || `${defaultConcurrency}（默认）` }}
             </span>
             <span>{{ a.synced_at ? `同步于 ${fmtAgo(a.synced_at)}` : '未同步' }}</span>
-            <span class="inline-flex items-center gap-1">代理 <AccountProxy :account="a" /></span>
+            <span class="inline-flex min-w-0 items-center gap-0.5"><span class="shrink-0">代理</span><AccountProxyPicker :account="a" :proxies="proxies" @changed="load" /></span>
           </div>
           <QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" row />
           <!-- 手机上没有悬停，停用原因直接显示 -->
@@ -481,15 +491,15 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
             <TableHead class="w-full">账号</TableHead>
             <template v-for="key in columns.visible" :key="key">
               <TableHead v-if="key === 'name'">名称</TableHead>
-              <TableHead v-else-if="key === 'plan'">套餐</TableHead>
-              <TableHead v-else-if="key === 'quota'">额度</TableHead>
+              <TableHead v-else-if="key === 'group'" class="text-center">分组</TableHead>
+              <TableHead v-else-if="key === 'quota'" class="text-center">额度</TableHead>
               <TableHead v-else-if="key === 'project'">项目</TableHead>
               <TableHead v-else-if="key === 'client'">客户端</TableHead>
-              <TableHead v-else-if="key === 'models'" class="text-right">模型</TableHead>
-              <TableHead v-else-if="key === 'concurrency'" class="text-right">并发</TableHead>
-              <TableHead v-else-if="key === 'status'">状态</TableHead>
-              <TableHead v-else-if="key === 'proxy'">代理</TableHead>
-              <TableHead v-else-if="key === 'synced'">最近同步</TableHead>
+              <TableHead v-else-if="key === 'models'" class="text-center">模型</TableHead>
+              <TableHead v-else-if="key === 'concurrency'" class="text-center">并发</TableHead>
+              <TableHead v-else-if="key === 'status'" class="text-center">状态</TableHead>
+              <TableHead v-else-if="key === 'proxy'" class="text-center">代理</TableHead>
+              <TableHead v-else-if="key === 'synced'" class="text-center">最近同步</TableHead>
             </template>
             <TableHead :class="['px-4 text-center', stickyActionHead]">操作</TableHead>
           </TableRow>
@@ -499,21 +509,29 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
             <TableCell class="pr-0 pl-4">
               <Checkbox :model-value="selected.has(a.id)" :aria-label="`选择 ${a.email}`" @update:model-value="(v) => check(a.id, v)" />
             </TableCell>
-            <!-- 账号：邮箱，下面是分组和标签（点击按它筛选） -->
+            <!-- 账号：邮箱和套餐胶囊，下面是标签（点击修改） -->
             <TableCell class="py-1.5">
-              <button type="button" :class="['text-left', emailLink]" @click="detail = a">{{ a.email }}</button>
-              <AccountLabels :account="a" :group="groupName(a.group_id)" class="mt-1" @group="filterGroup(a)" @tag="filterTag" />
+              <div class="flex items-center gap-2">
+                <button type="button" :class="['text-left', emailLink]" @click="detail = a">{{ a.email }}</button>
+                <PlanBadge :subscription="a.subscription" compact />
+              </div>
+              <AccountTagsPicker :account="a" :suggestions="tags" class="mt-1" @changed="load" />
             </TableCell>
             <template v-for="key in columns.visible" :key="key">
               <TableCell v-if="key === 'name'" class="text-muted-foreground">{{ a.name || '—' }}</TableCell>
-              <TableCell v-else-if="key === 'plan'"><PlanBadge :subscription="a.subscription" /></TableCell>
-              <TableCell v-else-if="key === 'quota'" class="py-1.5"><QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" /></TableCell>
+              <!-- 分组：点击修改 -->
+              <TableCell v-else-if="key === 'group'" class="max-w-40 text-center">
+                <AccountGroupPicker :account="a" :groups="groups" @changed="load" />
+              </TableCell>
+              <TableCell v-else-if="key === 'quota'" class="py-1.5">
+                <div class="flex justify-center"><QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" /></div>
+              </TableCell>
               <TableCell v-else-if="key === 'project'" class="text-muted-foreground">{{ a.project_id || '—' }}</TableCell>
               <TableCell v-else-if="key === 'client'" class="text-muted-foreground" :title="a.user_agent">hub {{ hubVersion(a.user_agent) }}</TableCell>
-              <TableCell v-else-if="key === 'models'" class="text-right tabular-nums">{{ a.model_count }}</TableCell>
+              <TableCell v-else-if="key === 'models'" class="text-center tabular-nums">{{ a.model_count }}</TableCell>
               <!-- 并发：当前进行中 / 生效中的上限（新号预热中是压低后的上限）；当前为 0 时灰色，上限始终灰色。
                    悬停说明，预热中写出正常上限，上限跟随全局默认时提示可单独设置 -->
-              <TableCell v-else-if="key === 'concurrency'" class="text-right tabular-nums">
+              <TableCell v-else-if="key === 'concurrency'" class="text-center tabular-nums">
                 <Tooltip>
                   <TooltipTrigger as-child>
                     <span class="cursor-default">
@@ -528,18 +546,20 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
               </TableCell>
               <!-- 状态：启用/停用，预热中、冷却中时附加徽章。多个徽章竖着叠放（额度列本来就是两行），不把表格撑宽 -->
               <TableCell v-else-if="key === 'status'">
-                <div class="flex flex-col items-start gap-1">
+                <div class="flex flex-col items-center gap-1">
                   <StatusBadge :enabled="a.status === 'enabled'" :reason="a.disabled_reason" />
                   <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
                   <CooldownBadge v-if="a.cooldowns?.length" :cooldowns="a.cooldowns" />
                 </div>
               </TableCell>
-              <TableCell v-else-if="key === 'proxy'"><AccountProxy :account="a" /></TableCell>
-              <TableCell v-else-if="key === 'synced'" class="text-muted-foreground">{{ fmtAgo(a.synced_at) }}</TableCell>
+              <!-- 代理：点击改绑 -->
+              <TableCell v-else-if="key === 'proxy'" class="text-center"><AccountProxyPicker :account="a" :proxies="proxies" @changed="load" /></TableCell>
+              <TableCell v-else-if="key === 'synced'" class="text-center text-muted-foreground">{{ fmtAgo(a.synced_at) }}</TableCell>
             </template>
             <TableCell :class="['px-4', stickyActionCell]">
               <div class="flex justify-center gap-0.5">
                 <IconAction label="详情" @click="detail = a"><FileText /></IconAction>
+                <IconAction label="检测" @click="openProbe(a)"><Stethoscope /></IconAction>
                 <IconAction label="同步" :disabled="busy === a.id" @click="sync(a.id)">
                   <RefreshCw :class="busy === a.id ? 'animate-spin' : ''" />
                 </IconAction>
@@ -605,6 +625,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
 
     <AddAccountDialog v-model:open="showAdd" v-model:tab="addTab" :proxies="proxies" @added="load" />
     <AssignProxyDialog v-model:open="showAssign" :ids="[...selected]" :proxies="proxies" @done="load" />
+    <ProbeDialog v-if="probeAccount" v-model:open="probeOpen" :account="probeAccount" @changed="load" />
     <GroupsDialog v-model:open="showGroups" :groups="groups" @changed="load" />
     <SetGroupDialog v-model:open="showSetGroup" :ids="[...selected]" :groups="groups" @done="load" @manage="showGroups = true" />
     <BatchTagsDialog v-model:open="showTags" :ids="[...selected]" :accounts="accounts" @done="load" />

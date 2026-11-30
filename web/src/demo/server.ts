@@ -202,11 +202,11 @@ function newAccount(id: number, email: string, name: string, proxyId: number, ex
 const sonnet = resolve('claude-sonnet-5-5', 'medium')
 let accounts: DemoAccount[] = [
   newAccount(1, 'alice@example.com', 'Alice', 1, {
-    group_id: 1, tags: ['Pro', '美国'],
+    group_id: 1, tags: ['主力', '美国'],
     weekly_quota: 'on', quota_summary: weeklySummary(0.96, 0.97, 1, 0.93), quota_summary_at: start - 6 * MIN,
   }),
   newAccount(2, 'bob@example.com', 'Bob', 2, {
-    group_id: 1, tags: ['Pro'],
+    group_id: 1, tags: ['主力'],
     max_concurrency: 5,
     // Claude 和 GPT 的每周额度用完了：重置前选号不选它
     weekly_quota: 'on', quota_summary: weeklySummary(0.8, 0.62, 0.9, 0), quota_summary_at: start - 6 * MIN,

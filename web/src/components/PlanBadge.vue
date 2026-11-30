@@ -2,22 +2,31 @@
 import { computed } from 'vue'
 import type { Subscription } from '@/api/client'
 import { fmtAgo, fmtNum } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import DotBadge from './DotBadge.vue'
 
 // 账号套餐：显示付费档位名称（如 Google AI Pro）；降到 Antigravity Starter Quota 时显示橙点"已降档"。
+// compact 时是邮箱后面的小胶囊，名称缩短（Google AI Pro 写 Pro，没有付费档的免费档写"免费"），还没检查过时不显示。
 // 悬停看付费档位、当前档位、AI 积分、不符合资格的原因和检查时间。还没检查过（升级前导入的账号）显示"—"。
-const props = defineProps<{ subscription: Subscription | null }>()
+const props = defineProps<{ subscription: Subscription | null; compact?: boolean }>()
 
 const name = computed(() => props.subscription?.paid_tier || props.subscription?.current_tier || '—')
+const shortName = computed(() => {
+  const s = props.subscription
+  if (s?.paid_tier) return s.paid_tier.replace(/^Google\s+(One\s+)?AI\s+/i, '') || s.paid_tier
+  if (s?.current_tier_id === 'free-tier') return '免费'
+  return s?.current_tier || '—'
+})
 </script>
 
 <template>
-  <span v-if="!subscription" class="text-muted-foreground">—</span>
-  <Tooltip v-else>
+  <span v-if="!subscription && !compact" class="text-muted-foreground">—</span>
+  <Tooltip v-else-if="subscription">
     <TooltipTrigger as-child>
       <span class="inline-flex cursor-default items-center whitespace-nowrap">
         <DotBadge v-if="subscription.downgraded" tone="warning">已降档</DotBadge>
+        <Badge v-else-if="compact" variant="outline" class="font-normal">{{ shortName }}</Badge>
         <template v-else>{{ name }}</template>
       </span>
     </TooltipTrigger>
