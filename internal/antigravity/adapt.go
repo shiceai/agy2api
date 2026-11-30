@@ -71,15 +71,18 @@ func appendUserTurn(inner map[string]any) {
 
 type pendingCall struct {
 	name, id string
+	call     map[string]any // 补过 id 的调用，结果自带 id 时回填（见 matchResponse）；客户端给了 id 的为 nil
 }
 
-// assignToolCallIDs 给缺 id 的 functionCall 按出现顺序补上 id，再把之后缺 id 的 functionResponse
-// 按名字依次配对到还没回应的调用（名字都对不上时配第一个）。Gemini 协议的客户端通常不带 id，
-// 而 Claude 的 tool_use 和 tool_result 要靠 id 对上。id 由对话种子和序号派生（见 toolCallID），
-// 同一段历史每次补出的 id 相同，后续轮次追加历史也不改变前面的 id。
+// assignToolCallIDs 给缺 id 的 functionCall 按出现顺序补上 id，再把之后的 functionResponse 配对到还没回应的
+// 调用：缺 id 的按名字依次配（名字都对不上时配第一个）；自带 id 但对不上任何调用的，是调用缺 id、结果带 id
+// （OpenAI 客户端的 tool_calls 漏了 id，tool 消息的 tool_call_id 必填），把这个 id 回填给补过 id 的调用。
+// Gemini 协议的客户端通常不带 id，而 Claude 的 tool_use 和 tool_result 要靠 id 对上。补出的 id 由对话种子和
+// 序号派生（见 toolCallID），同一段历史每次补出的 id 相同，后续轮次追加历史也不改变前面的 id。
 func assignToolCallIDs(inner map[string]any, seed string) {
 	contents, _ := inner["contents"].([]any)
 	var pending []pendingCall
+	known := map[string]bool{} // 已出现过的调用 id
 	n := 0
 	for _, c := range contents {
 		content, ok := c.(map[string]any)
@@ -93,36 +96,62 @@ func assignToolCallIDs(inner map[string]any, seed string) {
 				continue
 			}
 			if call, ok := part["functionCall"].(map[string]any); ok {
-				id, _ := call["id"].(string)
-				if id == "" {
+				pc := pendingCall{}
+				pc.name, _ = call["name"].(string)
+				pc.id, _ = call["id"].(string)
+				if pc.id == "" {
 					n++
-					id = toolCallID(seed, n)
-					call["id"] = id
+					pc.id = toolCallID(seed, n)
+					pc.call = call
+					call["id"] = pc.id
 				}
-				name, _ := call["name"].(string)
-				pending = append(pending, pendingCall{name, id})
+				known[pc.id] = true
+				pending = append(pending, pc)
 			}
 			if resp, ok := part["functionResponse"].(map[string]any); ok {
-				pending = matchResponse(resp, pending)
+				pending = matchResponse(resp, pending, known)
 			}
 		}
 	}
 }
 
 // matchResponse 给 functionResponse 配上调用 id（已有 id 的直接核销），返回剩下还没回应的调用。
-func matchResponse(resp map[string]any, pending []pendingCall) []pendingCall {
+// 结果自带的 id 对不上任何还没回应的调用、也不是已有调用的 id 时，回填给补过 id 的调用（先按名字，再按顺序）；
+// 客户端给了 id 的调用不改。
+func matchResponse(resp map[string]any, pending []pendingCall, known map[string]bool) []pendingCall {
+	name, _ := resp["name"].(string)
 	if id, _ := resp["id"].(string); id != "" {
 		for i, pc := range pending {
 			if pc.id == id {
 				return append(pending[:i], pending[i+1:]...)
 			}
 		}
-		return pending
+		if known[id] {
+			return pending
+		}
+		idx := -1
+		for i, pc := range pending {
+			if pc.call == nil {
+				continue
+			}
+			if idx < 0 {
+				idx = i
+			}
+			if pc.name == name {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return pending
+		}
+		pending[idx].call["id"] = id
+		known[id] = true
+		return append(pending[:idx], pending[idx+1:]...)
 	}
 	if len(pending) == 0 {
 		return pending
 	}
-	name, _ := resp["name"].(string)
 	idx := 0
 	for i, pc := range pending {
 		if pc.name == name {

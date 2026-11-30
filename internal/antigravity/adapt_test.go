@@ -148,3 +148,71 @@ func TestAdaptAssignsToolCallIDs(t *testing.T) {
 		t.Fatalf("Gemini 不应补 id：%v", call)
 	}
 }
+
+// 调用缺 id、结果带 id 时，把结果的 id 回填给调用：先按名字，名字对不上（OpenAI 入站找不到调用时用 id 当名字）
+// 再按顺序；客户端给了 id 的调用不改，已经属于别的调用的 id 不回填。
+func TestAdaptBackfillsCallIDFromResponse(t *testing.T) {
+	ids := func(body string) []string {
+		var got []string
+		for _, c := range adaptedRequest(t, "claude-sonnet-5-5-low", body)["contents"].([]any) {
+			for _, p := range c.(map[string]any)["parts"].([]any) {
+				part := p.(map[string]any)
+				for _, kind := range []string{"functionCall", "functionResponse"} {
+					if f, ok := part[kind].(map[string]any); ok {
+						id, _ := f["id"].(string)
+						got = append(got, id)
+					}
+				}
+			}
+		}
+		return got
+	}
+	user := `{"role":"user","parts":[{"text":"go"}]}`
+	cases := map[string]struct {
+		body string
+		want []string // 依次是各个调用和结果的 id，"*" 表示补出的 id
+	}{
+		"名字对不上时按顺序": {
+			`{"contents":[` + user + `,
+				{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{}}}]},
+				{"role":"user","parts":[{"functionResponse":{"id":"call_abc","name":"call_abc","response":{}}}]}]}`,
+			[]string{"call_abc", "call_abc"},
+		},
+		"按名字": {
+			`{"contents":[` + user + `,
+				{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{}}},{"functionCall":{"name":"get_time","args":{}}}]},
+				{"role":"user","parts":[
+					{"functionResponse":{"id":"r_time","name":"get_time","response":{}}},
+					{"functionResponse":{"id":"r_weather","name":"get_weather","response":{}}}]}]}`,
+			[]string{"r_weather", "r_time", "r_time", "r_weather"},
+		},
+		"客户端给的调用 id 不改": {
+			`{"contents":[` + user + `,
+				{"role":"model","parts":[{"functionCall":{"id":"client_1","name":"get_time","args":{}}}]},
+				{"role":"user","parts":[{"functionResponse":{"id":"other","name":"get_time","response":{}}}]}]}`,
+			[]string{"client_1", "other"},
+		},
+		"已属于别的调用的 id 不回填": {
+			`{"contents":[` + user + `,
+				{"role":"model","parts":[{"functionCall":{"id":"a1","name":"get_time","args":{}}}]},
+				{"role":"user","parts":[{"functionResponse":{"id":"a1","name":"get_time","response":{}}}]},
+				{"role":"model","parts":[{"functionCall":{"name":"get_time","args":{}}}]},
+				{"role":"user","parts":[{"functionResponse":{"id":"a1","name":"get_time","response":{}}}]}]}`,
+			[]string{"a1", "a1", "*", "a1"},
+		},
+	}
+	for name, c := range cases {
+		got := ids(c.body)
+		ok := len(got) == len(c.want)
+		for i := 0; ok && i < len(got); i++ {
+			if c.want[i] == "*" {
+				ok = strings.HasPrefix(got[i], "toolu_vrtx_01")
+			} else {
+				ok = got[i] == c.want[i]
+			}
+		}
+		if !ok {
+			t.Errorf("%s: ids = %v，应为 %v", name, got, c.want)
+		}
+	}
+}
