@@ -7,8 +7,9 @@ import { useLive } from '@/lib/live'
 import { useAutoRefresh } from '@/lib/refresh'
 import { fmtCost } from '@/lib/cost'
 import { Button } from '@/components/ui/button'
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import InfoPopover from '@/components/InfoPopover.vue'
 import LoadError from '@/components/LoadError.vue'
 import PageActions from '@/components/PageActions.vue'
 import PoolPauseAlert from '@/components/PoolPauseAlert.vue'
@@ -51,10 +52,11 @@ function delta(cur: number, prev: number, show: (v: number) => string): MetricDe
 const pct = (a: number, b: number) => (b ? `${Math.floor((a / b) * 1000) / 10}%` : '—')
 const sinceText = (ms: number) => (ms ? `自 ${new Date(ms).toLocaleDateString()} 起，含已清理的记录` : '')
 
-// 指标卡右上的小趋势线：今天已经到了的小时里最近 12 个。
+// 指标卡右上的小趋势线：今天已经过完的小时里最近 12 个。不含还没过完的当前小时：它的数天然偏少，
+// 放在末尾像是突然下跌。
 function recent(pick: (h: HourlyUsage) => number): number[] {
   const now = Date.now()
-  return (data.value?.hourly ?? []).filter((h) => h.start <= now).slice(-12).map(pick)
+  return (data.value?.hourly ?? []).filter((h) => h.start + 3600_000 <= now).slice(-12).map(pick)
 }
 
 const empty: UsageSummary = { requests: 0, successes: 0, prompt_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, cost_nanos: 0, unpriced: 0 }
@@ -130,11 +132,6 @@ const trendModes: { value: TrendMode; label: string }[] = [
   { value: 'latency', label: '耗时' },
 ]
 const trendMode = ref<TrendMode>('requests')
-const trendHints: Record<TrendMode, string> = {
-  requests: '今日每小时的成功和失败请求',
-  tokens: '今日每小时的 Token 构成',
-  latency: '今日每小时成功请求的耗时，首字只算流式',
-}
 
 // 今日可用率：成功 /（成功 + 上游错误 + 本地错误），调用方原因的失败不算。
 const availability = computed(() => {
@@ -178,8 +175,14 @@ const availability = computed(() => {
     <div class="grid gap-6 @5xl/main:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <Card class="min-w-0">
         <CardHeader>
-          <CardTitle>趋势</CardTitle>
-          <CardDescription>{{ trendHints[trendMode] }}</CardDescription>
+          <CardTitle class="flex items-center gap-1">
+            今日趋势
+            <InfoPopover label="今日趋势">
+              <p>今天每小时一根柱子（耗时是每小时一个点），悬停或点按看这一小时的明细。</p>
+              <p>Token：缓存读取是输入里命中缓存的部分，推理是模型思考用的 Token。</p>
+              <p>耗时只算成功的请求；首字时间只有流式请求有。</p>
+            </InfoPopover>
+          </CardTitle>
           <CardAction><SegmentedControl v-model="trendMode" :options="trendModes" label="指标" hide-label /></CardAction>
         </CardHeader>
         <!-- 图表填满卡片：和旁边的模型用量等高时不在下面留空 -->
@@ -200,8 +203,13 @@ const availability = computed(() => {
 
     <Card>
       <CardHeader>
-        <CardTitle>请求健康</CardTitle>
-        <CardDescription>今日每 15 分钟一格，调用方原因的失败不算</CardDescription>
+        <CardTitle class="flex items-center gap-1">
+          请求健康
+          <InfoPopover label="请求健康">
+            <p>今天每 15 分钟一格，按这一格的可用率着色：99% 以上正常，90% 以上有失败，更低是失败较多。</p>
+            <p>可用率 = 成功 /（成功 + 上游错误 + 本地错误）。调用方自己造成的失败不算：请求本身有错、客户端断开、被 Key 的额度或允许的模型、客户端过滤、被拒上下文拦下等。</p>
+          </InfoPopover>
+        </CardTitle>
         <CardAction class="text-right">
           <div class="text-xs text-muted-foreground">可用率</div>
           <div class="text-lg leading-tight font-semibold tabular-nums">{{ availability }}</div>

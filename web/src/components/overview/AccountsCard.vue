@@ -4,7 +4,7 @@ import { RouterLink } from 'vue-router'
 import type { AccountUsage, PoolStatus } from '@/api/client'
 import { fmtAgo, fmtNum, fmtTokens } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 // 概览的"账号"卡：左边是号池状态（各状态账号数的分布条、并发占用、调度方式），右边是今日各账号的用量
@@ -54,7 +54,6 @@ const nameOf = (a: AccountUsage) => a.name || `已删除 #${a.account_id}`
   <Card>
     <CardHeader>
       <CardTitle>账号</CardTitle>
-      <CardDescription>号池状态和今日各账号的用量</CardDescription>
       <CardAction>
         <Button variant="outline" size="sm" as-child><RouterLink to="/accounts">管理账号</RouterLink></Button>
       </CardAction>

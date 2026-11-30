@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, type Component } from 'vue'
+import { computed, nextTick, ref, useId, watch, type Component } from 'vue'
+import { useElementSize, useResizeObserver } from '@vueuse/core'
 import { ArrowDown, ArrowUp } from '@lucide/vue'
 import { Card, CardContent } from '@/components/ui/card'
 
-// 概览的指标卡：浅色色块里的图标和名称、主数字和较昨日的涨跌胶囊，右上是最近 12 小时的小趋势线（只看走向，
-// 不带坐标；账号卡换成可用比例的小环形图），底部两格次级信息（标签在上、数值在下，中间竖线隔开）。
+// 概览的指标卡：浅色色块里的图标和名称、主数字和较昨日的涨跌胶囊，右上是最近 12 个整小时的小趋势线（只看走向，
+// 不带坐标；账号卡换成可用比例的小环形图），底部两格次级信息（见模板里的说明）。
 // 涨跌只用箭头和百分比、不着红绿：请求、Token、费用变多变少本身没有好坏。手机上卡片窄，小趋势线不显示。
 export interface MetricDetail {
   label: string
@@ -30,11 +31,11 @@ const props = defineProps<{
   ring?: { part: number; total: number } // 小环形图：part 占 total 的比例
 }>()
 
-// 类名写全，Tailwind 才扫描得到。
-const tones: Record<MetricTone, { chip: string; line: string; area: string }> = {
-  blue: { chip: 'bg-cat-1/12 text-cat-1', line: 'stroke-cat-1', area: 'fill-cat-1/12' },
-  green: { chip: 'bg-cat-3/12 text-cat-3', line: 'stroke-cat-3', area: 'fill-cat-3/12' },
-  amber: { chip: 'bg-cat-4/15 text-cat-4', line: 'stroke-cat-4', area: 'fill-cat-4/15' },
+// 类名写全，Tailwind 才扫描得到；color 是渐变用的颜色变量（SVG 的 stop-color 没有对应的工具类）。
+const tones: Record<MetricTone, { chip: string; line: string; dot: string; color: string }> = {
+  blue: { chip: 'bg-cat-1/12 text-cat-1', line: 'stroke-cat-1', dot: 'fill-cat-1', color: 'var(--cat-1)' },
+  green: { chip: 'bg-cat-3/12 text-cat-3', line: 'stroke-cat-3', dot: 'fill-cat-3', color: 'var(--cat-3)' },
+  amber: { chip: 'bg-cat-4/15 text-cat-4', line: 'stroke-cat-4', dot: 'fill-cat-4', color: 'var(--cat-4)' },
 }
 const detailTones = { good: 'text-emerald-700 dark:text-emerald-400', bad: 'text-destructive' }
 
@@ -43,17 +44,82 @@ function fmtPct(p: number): string {
   return v >= 100 ? `${Math.round(v)}%` : `${v.toFixed(v >= 10 ? 0 : 1)}%`
 }
 
-// 小趋势线：坐标系 100×40，按最大值缩放（全为 0 时贴底），上下各留 3 的边，线宽不随缩放变。
-const W = 100
-const H = 40
-const sparkPaths = computed(() => {
+// 小趋势线：按实际像素画（不拉伸），按最大值缩放（全为 0 时贴底），上下留边；单调三次曲线连点，平滑又不会冲出
+// 真实的数值范围；线下面是从线往下渐隐的面积，最后一个点画小圆点。
+const sparkBox = ref<HTMLElement | null>(null)
+const { width: sparkW, height: sparkH } = useElementSize(sparkBox)
+const gradId = useId()
+const sparkPts = computed(() => {
   const vs = props.spark ?? []
-  if (vs.length < 2) return null
+  if (vs.length < 2 || !sparkW.value || !sparkH.value) return null
   const max = Math.max(...vs)
-  const pts = vs.map((v, i) => [(i / (vs.length - 1)) * W, H - 3 - (max ? (v / max) * (H - 6) : 0)] as const)
-  const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(2)},${y.toFixed(2)}`).join('')
-  return { line, area: `${line}L${W},${H}L0,${H}Z` }
+  const pad = 4 // 上下留边，放得下末尾的圆点
+  const w = sparkW.value - pad
+  const h = sparkH.value - pad * 2
+  return vs.map((v, i): [number, number] => [(i / (vs.length - 1)) * w, pad + h - (max ? (v / max) * h : 0)])
 })
+const sparkLine = computed(() => (sparkPts.value ? monotonePath(sparkPts.value) : ''))
+const sparkArea = computed(() => {
+  const pts = sparkPts.value
+  if (!pts) return ''
+  const last = pts[pts.length - 1]!
+  return `${sparkLine.value}L${last[0]},${sparkH.value}L${pts[0]![0]},${sparkH.value}Z`
+})
+
+// monotonePath 用单调三次插值（Fritsch–Carlson，同 d3 的 curveMonotoneX）连接横坐标递增的点：曲线在相邻两点之间
+// 不会超出它们的取值，不出现假的波峰波谷。
+function monotonePath(pts: [number, number][]): string {
+  const n = pts.length
+  const slope: number[] = []
+  for (let i = 0; i < n - 1; i++) slope.push((pts[i + 1]![1] - pts[i]![1]) / (pts[i + 1]![0] - pts[i]![0]))
+  const t = pts.map((_, i) => (i === 0 ? slope[0]! : i === n - 1 ? slope[n - 2]! : slope[i - 1]! * slope[i]! <= 0 ? 0 : (slope[i - 1]! + slope[i]!) / 2))
+  for (let i = 0; i < n - 1; i++) {
+    if (slope[i] === 0) {
+      t[i] = 0
+      t[i + 1] = 0
+      continue
+    }
+    const a = t[i]! / slope[i]!
+    const b = t[i + 1]! / slope[i]!
+    const s = a * a + b * b
+    if (s > 9) {
+      const k = 3 / Math.sqrt(s)
+      t[i] = k * a * slope[i]!
+      t[i + 1] = k * b * slope[i]!
+    }
+  }
+  const f = (v: number) => v.toFixed(2)
+  let d = `M${f(pts[0]![0])},${f(pts[0]![1])}`
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = pts[i]!
+    const [x1, y1] = pts[i + 1]!
+    const h = (x1 - x0) / 3
+    d += `C${f(x0 + h)},${f(y0 + t[i]! * h)} ${f(x1 - h)},${f(y1 - t[i + 1]! * h)} ${f(x1)},${f(y1)}`
+  }
+  return d
+}
+
+// 底部两格放不放得下：量每格标签和数值文字的实际宽度（Range 量的是文字本身，不受当前排法影响），
+// 加上间距超过格子的内宽就算放不下；有一格放不下，两格一起改成上下排，同一张卡里高矮一致。
+const detailBox = ref<HTMLElement | null>(null)
+const stacked = ref(false)
+const GAP = 8
+function textWidth(el: Element | null): number {
+  if (!el) return 0
+  const r = document.createRange()
+  r.selectNodeContents(el)
+  return r.getBoundingClientRect().width
+}
+function fitDetails() {
+  const cells = detailBox.value ? [...detailBox.value.children] : []
+  stacked.value = cells.some((cell) => {
+    const st = getComputedStyle(cell)
+    const inner = cell.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight)
+    return textWidth(cell.querySelector('dt')) + GAP + textWidth(cell.querySelector('dd')) > inner
+  })
+}
+useResizeObserver(detailBox, fitDetails)
+watch(() => props.details.map((d) => d.label + d.value).join('|'), () => nextTick(fitDetails))
 
 // 小环形图：半径 20、线宽 6，part 段从 12 点钟方向顺时针画，其余是失败色（没有时是底色）。
 const R = 20
@@ -85,17 +151,25 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
             </span>
           </div>
         </div>
-        <!-- 右上：小趋势线（淡色面积加 2px 线），或小环形图 -->
-        <svg
-          v-if="sparkPaths"
-          :viewBox="`0 0 ${W} ${H}`"
-          preserveAspectRatio="none"
+        <!-- 右上：小趋势线（渐隐面积加 1.5px 线，末尾小圆点），或小环形图 -->
+        <div
+          v-if="spark && spark.length >= 2"
+          ref="sparkBox"
           class="mt-1 hidden h-12 w-24 shrink-0 @xl/main:block @5xl/main:w-20 @7xl/main:w-28"
           aria-hidden="true"
         >
-          <path :d="sparkPaths.area" :class="tones[tone].area" />
-          <path :d="sparkPaths.line" fill="none" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round" :class="tones[tone].line" />
-        </svg>
+          <svg v-if="sparkPts" :width="sparkW" :height="sparkH" class="block overflow-visible">
+            <defs>
+              <linearGradient :id="gradId" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" :stop-color="tones[tone].color" stop-opacity="0.22" />
+                <stop offset="100%" :stop-color="tones[tone].color" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <path :d="sparkArea" :fill="`url(#${gradId})`" />
+            <path :d="sparkLine" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" :class="tones[tone].line" />
+            <circle :cx="sparkPts[sparkPts.length - 1]![0]" :cy="sparkPts[sparkPts.length - 1]![1]" r="2.5" :class="tones[tone].dot" />
+          </svg>
+        </div>
         <svg v-else-if="ring" viewBox="0 0 52 52" class="mt-0.5 size-13 shrink-0" aria-hidden="true">
           <circle cx="26" cy="26" :r="R" fill="none" stroke-width="6" :class="ring.total > ring.part ? 'stroke-chart-failure' : 'stroke-muted'" />
           <circle
@@ -114,17 +188,20 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
           </text>
         </svg>
       </div>
-      <!-- 底部两格：够宽时左右两格、标签在上数值在下，中间竖线；卡片窄（手机上两列）时上下两行、标签和数值同一行，
-           不然数值放不下被截断 -->
-      <dl class="grid grid-cols-1 divide-y rounded-lg bg-muted/60 text-xs @xl/main:grid-cols-2 @xl/main:divide-x @xl/main:divide-y-0">
+      <!-- 底部两格：够宽时左右两格、中间竖线，每格标签在左数值在右，有一格放不下时两格一起改成标签在上、数值在下
+           （stacked，见 fitDetails）；卡片窄（手机上两列）时上下两行，每行标签在左数值在右，不然数值放不下被截断 -->
+      <dl
+        ref="detailBox"
+        class="grid grid-cols-1 divide-y rounded-lg bg-muted/60 text-xs @xl/main:grid-cols-2 @xl/main:divide-x @xl/main:divide-y-0"
+      >
         <div
           v-for="d in details"
           :key="d.label"
-          class="flex min-w-0 items-baseline justify-between gap-2 px-2.5 py-1.5 @xl/main:block"
+          :class="['min-w-0 px-2.5 py-1.5', stacked ? 'space-y-0.5' : 'flex items-baseline justify-between gap-2']"
           :title="d.title"
         >
-          <dt class="truncate text-muted-foreground">{{ d.label }}</dt>
-          <dd :class="['truncate font-semibold tabular-nums @xl/main:mt-0.5 @xl/main:text-sm', d.tone && detailTones[d.tone]]">{{ d.value }}</dd>
+          <dt class="shrink-0 truncate text-muted-foreground">{{ d.label }}</dt>
+          <dd :class="['min-w-0 truncate font-semibold tabular-nums @xl/main:text-sm', d.tone && detailTones[d.tone]]">{{ d.value }}</dd>
         </div>
       </dl>
     </CardContent>
