@@ -7,6 +7,7 @@ import { api, isUnauthorized, errorMessage, ApiError, type Account, type Account
 import { fmtAgo } from '@/lib/utils'
 import { stickyActionCell, stickyActionHead, useColumnPrefs, type ColumnDef } from '@/lib/columns'
 import { useLive } from '@/lib/live'
+import { usePaged } from '@/lib/pagination'
 import { useConfirm } from '@/lib/confirm'
 import { toastError } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
@@ -29,6 +30,7 @@ import AccountProxy from '@/components/accounts/AccountProxy.vue'
 import AssignProxyDialog from '@/components/accounts/AssignProxyDialog.vue'
 import SelectionBar from '@/components/SelectionBar.vue'
 import SegmentedControl from '@/components/SegmentedControl.vue'
+import TablePagination from '@/components/TablePagination.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -104,6 +106,9 @@ function setStateFilter(v: StateFilter) {
   const ids = new Set(visible.value.map((a) => a.id))
   selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
 }
+// 分页（浏览器里分，每页条数记在本地）：筛选变化时回到第 1 页。
+const { page, pageSize, pageItems } = usePaged(visible, 'agy2api_accounts_page_size')
+watch(stateFilter, () => (page.value = 1))
 const emptyText = computed(() => (stateFilter.value === 'all' ? '' : `没有${stateLabels[stateFilter.value]}的账号`))
 
 const showAdd = ref(false)
@@ -200,13 +205,19 @@ async function remove(a: Account) {
 
 // 勾选的账号 ID；表头勾选框部分勾选时显示为横杠。
 const selected = ref(new Set<number>())
+// 表头勾选框和"全选"只管当前这一页（shadcn 数据表格的做法），翻页后已勾的保留，批量操作作用于所有勾选的账号。
 const allChecked = computed<boolean | 'indeterminate'>(() => {
-  const n = selected.value.size
+  const n = pageItems.value.filter((a) => selected.value.has(a.id)).length
   if (!n) return false
-  return n === visible.value.length ? true : 'indeterminate'
+  return n === pageItems.value.length ? true : 'indeterminate'
 })
 function checkAll(on: boolean | 'indeterminate') {
-  selected.value = on === true ? new Set(visible.value.map((a) => a.id)) : new Set()
+  const next = new Set(selected.value)
+  for (const a of pageItems.value) {
+    if (on === true) next.add(a.id)
+    else next.delete(a.id)
+  }
+  selected.value = next
 }
 function check(id: number, on: boolean | 'indeterminate') {
   const next = new Set(selected.value)
@@ -305,7 +316,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     <!-- 内容区放不下默认列时：卡片列表。按内容区宽度（容器查询）切换，侧边栏收起展开都准；
          默认列实测约需 67rem，阈值 68rem（改默认列时重新量） -->
     <div v-if="showList" class="divide-y overflow-hidden rounded-lg border @min-[68rem]/main:hidden">
-      <div v-for="a in visible" :key="a.id" :class="['flex items-start gap-3 p-4', selected.has(a.id) && 'bg-muted/50']">
+      <div v-for="a in pageItems" :key="a.id" :class="['flex items-start gap-3 p-4', selected.has(a.id) && 'bg-muted/50']">
         <Checkbox
           :model-value="selected.has(a.id)"
           :aria-label="`选择 ${a.email}`"
@@ -386,7 +397,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="a in visible" :key="a.id" class="group" :data-state="selected.has(a.id) ? 'selected' : undefined">
+          <TableRow v-for="a in pageItems" :key="a.id" class="group" :data-state="selected.has(a.id) ? 'selected' : undefined">
             <TableCell class="pr-0 pl-4">
               <Checkbox :model-value="selected.has(a.id)" :aria-label="`选择 ${a.email}`" @update:model-value="(v) => check(a.id, v)" />
             </TableCell>
@@ -447,6 +458,8 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
         </TableBody>
       </Table>
     </div>
+
+    <TablePagination v-if="showList && accounts.length" v-model:page="page" v-model:page-size="pageSize" :total="visible.length" unit="个" />
 
     <!-- 有勾选时顶栏换成选择栏。卡片列表没有表头勾选框，"全选"只在卡片布局显示（顶栏也是 @container/main，同一个切换点）；
          手机上操作按钮只显示图标（文字留给读屏），一行放得下 -->

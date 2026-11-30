@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { RefreshCw, X, Search, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Database, FileText } from '@lucide/vue'
+import { RefreshCw, X, Search, Database, FileText } from '@lucide/vue'
 import { api, errorMessage, type UsageLog } from '@/api/client'
 import { cn, fmtDuration, fmtNum, fmtShortTime, fmtTime, fmtTokens, todayStart } from '@/lib/utils'
 import { fmtCost } from '@/lib/cost'
@@ -10,13 +10,14 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import ColumnSettings from '@/components/ColumnSettings.vue'
 import CopyId from '@/components/CopyId.vue'
 import FilterButton from '@/components/FilterButton.vue'
 import SegmentedControl from '@/components/SegmentedControl.vue'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePageSize } from '@/lib/pagination'
 import IconAction from '@/components/IconAction.vue'
 import LoadError from '@/components/LoadError.vue'
 import PageActions from '@/components/PageActions.vue'
@@ -38,18 +39,8 @@ const ranges: { value: RangeKey; label: string; ms?: number }[] = [
   { value: '7d', label: '7 天', ms: 7 * 86400_000 },
   { value: '30d', label: '30 天', ms: 30 * 86400_000 },
 ]
-// 每页条数：默认 10（同 shadcn 数据表格），可选 10 / 20 / 50 / 100，记在浏览器本地；读写失败（隐私模式等）时用默认值。
-const pageSizes = [10, 20, 50, 100]
-const pageSizeKey = 'agy2api_usage_page_size'
-function loadPageSize(): number {
-  try {
-    const v = Number(localStorage.getItem(pageSizeKey))
-    return pageSizes.includes(v) ? v : 10
-  } catch {
-    return 10
-  }
-}
-const pageSize = ref(loadPageSize())
+// 每页条数：见 lib/pagination，记在浏览器本地。
+const pageSize = usePageSize('agy2api_usage_page_size')
 
 // 宽屏表格的列；顺序和显示与否由用户在"显示列"里设置，存在浏览器本地。
 // 默认顺序：先看调用本身（时间、状态、模型、推理强度），再看结果（Token、耗时、速率），最后是来源和标识。
@@ -273,15 +264,8 @@ function goPage(p: number) {
   page.value = Math.min(Math.max(1, p), pages.value)
   loadLogs()
 }
-function setPageSize(v: unknown) {
-  const n = Number(v)
-  if (!pageSizes.includes(n) || n === pageSize.value) return
+function setPageSize(n: number) {
   pageSize.value = n
-  try {
-    localStorage.setItem(pageSizeKey, String(n))
-  } catch {
-    // 存不了只影响下次打开的默认值，忽略。
-  }
   applyFilters()
 }
 
@@ -563,38 +547,8 @@ const protocolLabel = (p: string) => protocolLabels[p] ?? 'Gemini'
         </Table>
       </div>
 
-      <!-- 分页栏（shadcn 数据表格的标准位置）：左侧条数，右侧每页条数、页码、翻页；只有一页时也显示，按钮置灰 -->
-      <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-sm">
-        <div class="text-muted-foreground">
-          共 <span class="tabular-nums">{{ fmtNum(total) }}</span> 条
-        </div>
-        <div class="flex items-center gap-4 lg:gap-6">
-          <div class="hidden items-center gap-2 sm:flex">
-            <span id="usage-page-size">每页</span>
-            <Select :model-value="pageSize" @update:model-value="setPageSize">
-              <SelectTrigger size="sm" class="w-20" aria-labelledby="usage-page-size"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="n in pageSizes" :key="n" :value="n">{{ n }}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <span class="tabular-nums">第 {{ page }} / {{ pages }} 页</span>
-          <div class="flex items-center gap-1">
-            <Button variant="outline" size="icon-sm" class="hidden sm:inline-flex" aria-label="第一页" :disabled="page <= 1 || loading" @click="goPage(1)">
-              <ChevronsLeft />
-            </Button>
-            <Button variant="outline" size="icon-sm" aria-label="上一页" :disabled="page <= 1 || loading" @click="goPage(page - 1)">
-              <ChevronLeft />
-            </Button>
-            <Button variant="outline" size="icon-sm" aria-label="下一页" :disabled="page >= pages || loading" @click="goPage(page + 1)">
-              <ChevronRight />
-            </Button>
-            <Button variant="outline" size="icon-sm" class="hidden sm:inline-flex" aria-label="最后一页" :disabled="page >= pages || loading" @click="goPage(pages)">
-              <ChevronsRight />
-            </Button>
-          </div>
-        </div>
-      </div>
+      <!-- 分页栏（共用组件，见 TablePagination） -->
+      <TablePagination :total="total" :page="page" :page-size="pageSize" :loading="loading" @update:page="goPage" @update:page-size="setPageSize" />
     </div>
 
     <UsageDetailDialog v-model="detailId" />

@@ -19,6 +19,8 @@ import PageActions from '@/components/PageActions.vue'
 import QuotaMeter from '@/components/QuotaMeter.vue'
 import KeyFormDialog from '@/components/keys/KeyFormDialog.vue'
 import KeySheet from '@/components/keys/KeySheet.vue'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePaged } from '@/lib/pagination'
 
 const router = useRouter()
 const confirm = useConfirm()
@@ -37,6 +39,8 @@ const loadError = ref('')
 const busy = ref<number | null>(null)
 // 加载失败又没有数据时只显示失败提示，不显示"还没有 Key"。
 const showList = computed(() => !loadError.value || keys.value.length > 0)
+// 分页（浏览器里分，每页条数记在本地）。
+const { page, pageSize, pageItems } = usePaged(keys, 'agy2api_keys_page_size')
 
 // 新建、编辑弹窗（editing 为 null 是新建）和详情面板里的 Key；列表刷新后详情换成新数据，Key 被删除时关闭。
 const formOpen = ref(false)
@@ -112,7 +116,7 @@ const keyLink =
     <!-- 内容区放不下默认列时：卡片列表。按内容区宽度（容器查询）切换，侧边栏收起展开都准；
          默认列实测约需 46rem，阈值 48rem（@3xl，改默认列时重新量） -->
     <div v-if="showList" class="divide-y overflow-hidden rounded-lg border @3xl/main:hidden">
-      <div v-for="k in keys" :key="k.id" class="flex items-start gap-3 p-4">
+      <div v-for="k in pageItems" :key="k.id" class="flex items-start gap-3 p-4">
         <div class="min-w-0 flex-1 space-y-1.5">
           <div class="flex items-center gap-2">
             <button type="button" :class="['truncate text-sm', keyLink]" @click="detail = k">{{ k.name || '（未命名）' }}</button>
@@ -161,7 +165,7 @@ const keyLink =
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="k in keys" :key="k.id" class="group">
+          <TableRow v-for="k in pageItems" :key="k.id" class="group">
             <TableCell class="pl-4">
               <button type="button" :class="['block', keyLink]" @click="detail = k">{{ k.name || '（未命名）' }}</button>
               <div class="font-mono text-xs text-muted-foreground">{{ k.prefix }}…</div>
@@ -202,6 +206,8 @@ const keyLink =
         </TableBody>
       </Table>
     </div>
+
+    <TablePagination v-if="showList && keys.length" v-model:page="page" v-model:page-size="pageSize" :total="keys.length" unit="个" />
 
     <!-- 编辑弹窗会从详情面板里打开，要盖在面板上面：两者都传送到 body、层级相同，后挂载的在上，所以弹窗放后面 -->
     <KeySheet v-model:api-key="detail" @edit="edit" />

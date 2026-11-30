@@ -19,6 +19,8 @@ import IconAction from '@/components/IconAction.vue'
 import LoadError from '@/components/LoadError.vue'
 import PageActions from '@/components/PageActions.vue'
 import SelectionBar from '@/components/SelectionBar.vue'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePaged } from '@/lib/pagination'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ProxyAddDialog from '@/components/proxies/ProxyAddDialog.vue'
 import ProxyEditDialog from '@/components/proxies/ProxyEditDialog.vue'
@@ -63,6 +65,8 @@ async function load() {
 }
 onMounted(load)
 const showList = computed(() => !loadError.value || proxies.value.length > 0)
+// 分页（浏览器里分，每页条数记在本地）。
+const { page, pageSize, pageItems } = usePaged(proxies, 'agy2api_proxies_page_size')
 
 const groups = computed(() => sameEgress(proxies.value))
 const issueOf = (p: Proxy) => proxyIssue(p, groups.value)
@@ -141,13 +145,19 @@ async function remove(p: Proxy) {
 
 const selected = ref(new Set<number>())
 const selectedList = computed(() => proxies.value.filter((p) => selected.value.has(p.id)))
+// 表头勾选框和"全选"只管当前这一页（shadcn 数据表格的做法），翻页后已勾的保留，批量操作作用于所有勾选的代理。
 const allChecked = computed<boolean | 'indeterminate'>(() => {
-  const n = selected.value.size
+  const n = pageItems.value.filter((p) => selected.value.has(p.id)).length
   if (!n) return false
-  return n === proxies.value.length ? true : 'indeterminate'
+  return n === pageItems.value.length ? true : 'indeterminate'
 })
 function checkAll(on: boolean | 'indeterminate') {
-  selected.value = on === true ? new Set(proxies.value.map((p) => p.id)) : new Set()
+  const next = new Set(selected.value)
+  for (const p of pageItems.value) {
+    if (on === true) next.add(p.id)
+    else next.delete(p.id)
+  }
+  selected.value = next
 }
 function pick(id: number, on: boolean | 'indeterminate') {
   const next = new Set(selected.value)
@@ -205,7 +215,7 @@ async function batchDelete() {
     <!-- 内容区放不下默认列时：卡片列表。按内容区宽度（容器查询）切换，侧边栏收起展开都准；
          默认列实测约需 74rem（测试时间默认隐藏才放得下），阈值 74rem（改默认列时重新量） -->
     <div v-if="showList" class="divide-y overflow-hidden rounded-lg border @min-[74rem]/main:hidden">
-      <div v-for="p in proxies" :key="p.id" :class="['flex items-start gap-3 p-4', selected.has(p.id) && 'bg-muted/50']">
+      <div v-for="p in pageItems" :key="p.id" :class="['flex items-start gap-3 p-4', selected.has(p.id) && 'bg-muted/50']">
         <Checkbox :model-value="selected.has(p.id)" :aria-label="`选择 ${p.name}`" class="mt-0.5" @update:model-value="(v) => pick(p.id, v)" />
         <div class="min-w-0 flex-1 space-y-1">
           <div class="flex flex-wrap items-center gap-1.5">
@@ -284,7 +294,7 @@ async function batchDelete() {
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="p in proxies" :key="p.id" class="group" :data-state="selected.has(p.id) ? 'selected' : undefined">
+          <TableRow v-for="p in pageItems" :key="p.id" class="group" :data-state="selected.has(p.id) ? 'selected' : undefined">
             <TableCell class="pr-0 pl-4">
               <Checkbox :model-value="selected.has(p.id)" :aria-label="`选择 ${p.name}`" @update:model-value="(v) => pick(p.id, v)" />
             </TableCell>
@@ -372,6 +382,8 @@ async function batchDelete() {
         </TableBody>
       </Table>
     </div>
+
+    <TablePagination v-if="showList && proxies.length" v-model:page="page" v-model:page-size="pageSize" :total="proxies.length" unit="个" />
 
     <SelectionBar :count="selected.size" @clear="clearSelection">
       <!-- 卡片列表没有表头勾选框，"全选"只在卡片布局显示（顶栏也是 @container/main，同一个切换点） -->
