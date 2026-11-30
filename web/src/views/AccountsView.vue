@@ -93,11 +93,11 @@ watch(
   (v) => (stateFilter.value = queryState(v)),
 )
 const visible = computed(() => (stateFilter.value === 'all' ? accounts.value : accounts.value.filter((a) => a.state === stateFilter.value)))
-// 各状态的账号数，数量为 0 的也列出，控件不会时有时无。
-const stateOptions = computed(() => [
-  { value: 'all' as StateFilter, label: `全部 ${accounts.value.length}` },
-  ...stateKeys.map((k) => ({ value: k as StateFilter, label: `${stateLabels[k]} ${accounts.value.filter((a) => a.state === k).length}` })),
-])
+// 选项只写名称，和用量页的分段控件一致（各类有几个看概览的号池状态）。
+const stateOptions: { value: StateFilter; label: string }[] = [
+  { value: 'all', label: '全部' },
+  ...stateKeys.map((k) => ({ value: k as StateFilter, label: stateLabels[k] })),
+]
 function setStateFilter(v: StateFilter) {
   stateFilter.value = v
   router.replace({ query: { ...route.query, state: v === 'all' ? undefined : v } })
