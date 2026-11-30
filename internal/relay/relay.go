@@ -375,7 +375,26 @@ type Request struct {
 	// SessionSource 是它的来源（store.SessionClaudeCode 等），记进用量详情。
 	Session       string
 	SessionSource string
+	// WebSearchQuery 非空时这是一次联网搜索：Body 是 antigravity.WebSearchRequest 构造的搜索请求，Model 由执行层
+	// 换成目录里的搜索模型（见 WebSearchModel），信封用 antigravity.BuildWebSearchEnvelope；不做 system 改写、
+	// 客户端名称过滤、远程图片内联和被拒上下文拦截。上游只用非流式（Stream 为 false），搜索词记进用量详情。
+	WebSearchQuery string
 }
+
+// webSearchDetail 返回记进用量详情的搜索信息，不是搜索请求时为 nil。搜索词最多记 webSearchQueryLimit 个字符。
+func (req Request) webSearchDetail() *store.UsageWebSearch {
+	if req.WebSearchQuery == "" {
+		return nil
+	}
+	q := []rune(req.WebSearchQuery)
+	if len(q) > webSearchQueryLimit {
+		q = append(q[:webSearchQueryLimit], '…')
+	}
+	return &store.UsageWebSearch{Query: string(q)}
+}
+
+// webSearchQueryLimit 是用量详情里搜索词的最大字符数。
+const webSearchQueryLimit = 300
 
 // requestModel 返回记进用量的请求模型：客户端原始的模型名。
 func (req Request) requestModel() string {
@@ -426,23 +445,35 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 		return nil, err
 	}
 	cfg := r.config() // 整个请求（含换号重试）用同一份配置
-	if err := r.filterClientNames(ctx, cfg, req, start); err != nil {
-		return nil, err
-	}
-	// 先清洗客户端 system 里的客户端名，再注入/伪装官方 system。
-	r.disguiseSystemPrompt(ctx, cfg, req)
-	if err := r.inlineRemoteImages(ctx, cfg, req, start); err != nil {
-		return nil, err
-	}
-	// 包含被上游拒绝过的上下文：本地拒绝，不发上游。放在改写 system 和内联图片之后，和记指纹时看到的内容一致。
-	if err := r.blockRejectedContext(ctx, req, start); err != nil {
-		return nil, err
+	if req.WebSearchQuery != "" {
+		// 联网搜索：请求是网关自己构造的，不做下面这些针对客户端内容的处理。
+		model, ok := r.WebSearchModel(ctx)
+		if !ok {
+			e := errNoWebSearchModel()
+			slog.WarnContext(ctx, "号池目录里没有搜索模型", "model", req.Model)
+			r.RecordRejected(ctx, req, start, e.Status, KindModelNotFound, e.Message)
+			return nil, e
+		}
+		req.Model = model
+	} else {
+		if err := r.filterClientNames(ctx, cfg, req, start); err != nil {
+			return nil, err
+		}
+		// 先清洗客户端 system 里的客户端名，再注入/伪装官方 system。
+		r.disguiseSystemPrompt(ctx, cfg, req)
+		if err := r.inlineRemoteImages(ctx, cfg, req, start); err != nil {
+			return nil, err
+		}
+		// 包含被上游拒绝过的上下文：本地拒绝，不发上游。放在改写 system 和内联图片之后，和记指纹时看到的内容一致。
+		if err := r.blockRejectedContext(ctx, req, start); err != nil {
+			return nil, err
+		}
 	}
 	p := cfg.policy
 	tier := cfg.tier(req.Model, req.Body)
 	refreshed := false
 	tried := map[int64]bool{}
-	tr := &trace{start: start, fakeStream: req.FakeStream}
+	tr := &trace{start: start, fakeStream: req.FakeStream, webSearch: req.webSearchDetail()}
 	// 会话粘性：同一对话优先用绑定的账号。
 	stickyKey, stickySource := "", ""
 	var prefer int64
@@ -844,7 +875,12 @@ func (r *Relay) callAccount(ctx context.Context, cfg *runtimeConfig, lease *pool
 	if err != nil {
 		return nil, nil, tokenDur, err
 	}
-	payload, err := antigravity.BuildEnvelope(buildParams(cfg, account, lease.Model, req.Body, caller(req)))
+	params := buildParams(cfg, account, lease.Model, req.Body, caller(req))
+	build := antigravity.BuildEnvelope
+	if req.WebSearchQuery != "" {
+		build = antigravity.BuildWebSearchEnvelope
+	}
+	payload, err := build(params)
 	if err != nil {
 		return nil, nil, tokenDur, err
 	}

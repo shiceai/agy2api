@@ -108,7 +108,9 @@ claude
 - Claude Code 发来的官方模型名（如 `claude-sonnet-5-5`，或带日期、`[1m]` 的写法）按模型别名映射到号池里的模型；后台小任务用的
   Haiku 默认映射到 `claude-sonnet-5-5-low`，可以在管理端"设置 → 模型别名"里改。
 - 也可以直接用号池里的其它模型，包括 Gemini，如 `claude --model gemini-3-flash`。
-- Antigravity 上的 Claude 不返回思考过程，Claude Code 里看不到思考内容；Anthropic 的服务端工具（如 WebSearch）不支持。
+- Claude Code 的 WebSearch 由上游的搜索模型代为搜索，返回来源链接和带引用的结果（默认开，可在"设置 → 请求处理"里关掉）；
+  Anthropic 的其它服务端工具不支持。
+- Antigravity 上的 Claude 不返回思考过程，Claude Code 里看不到思考内容。
 - **客户端兼容（默认开）**：上游会识别写在系统提示里的 Claude Code、Codex 等客户端特征，返回伪装成额度耗尽的 429。
   网关默认把客户端的 system 降为开头的一条用户消息（上游只检查系统提示、不看对话内容）即可放行，代价是客户端 system
   从 system 级降到 user 级、可能略改模型遵循方式。可在"设置 → 模型别名 → 客户端兼容"里关掉。

@@ -26,6 +26,8 @@ type ModelInfo struct {
 	// 代替各档位。FamilyDisplayName 是家族的显示名（如 Gemini 4 Neon）。
 	Family            string `json:"family,omitempty"`
 	FamilyDisplayName string `json:"family_display_name,omitempty"`
+	// WebSearch 为真时是官方客户端联网搜索用的模型（目录的 webSearchModelIds），见 BuildWebSearchEnvelope。
+	WebSearch bool `json:"web_search,omitempty"`
 }
 
 type fetchModelsResponse struct {
@@ -61,8 +63,13 @@ type fetchModelsResponse struct {
 	CommitMessageModelIDs   []string `json:"commitMessageModelIds"`
 }
 
-// markListed 按官方客户端挑模型用的信息标出对外列出的模型和它们所属的家族（见 ModelInfo.Listed、Family）。
+// markListed 按官方客户端挑模型用的信息标出对外列出的模型、它们所属的家族和搜索模型（见 ModelInfo.Listed、
+// Family、WebSearch）。
 func (r *fetchModelsResponse) markListed(models []ModelInfo) {
+	search := map[string]bool{}
+	for _, id := range r.WebSearchModelIDs {
+		search[id] = true
+	}
 	listed := map[string]bool{}
 	for _, picker := range r.AgentModelSorts {
 		for _, g := range picker.Groups {
@@ -87,6 +94,7 @@ func (r *fetchModelsResponse) markListed(models []ModelInfo) {
 	}
 	for i := range models {
 		models[i].Listed = listed[models[i].ID]
+		models[i].WebSearch = search[models[i].ID]
 		if f, ok := families[models[i].ID]; ok {
 			models[i].Family, models[i].FamilyDisplayName = f.name, f.display
 		}

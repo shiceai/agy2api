@@ -59,6 +59,8 @@ interface Field {
 // inboundAPI 描述客户端调用的接口：Anthropic 的 /v1/messages、OpenAI 的 /v1/chat/completions 和 /v1/responses，
 // 或 Gemini 的方法名（假流式时上游实际用非流式）。
 function inboundAPI(r: UsageLog): string {
+  // 联网搜索时上游只用非流式，客户端要流式的按假流式记（摘要里有"假流式"标签）。
+  if (r.protocol === 'anthropic' && r.detail?.fake_stream) return 'Anthropic /v1/messages（上游用非流式）'
   if (r.protocol === 'anthropic') return r.stream ? 'Anthropic /v1/messages（流式）' : 'Anthropic /v1/messages'
   if (r.protocol === 'openai') return r.stream ? 'OpenAI /v1/chat/completions（流式）' : 'OpenAI /v1/chat/completions'
   if (r.protocol === 'openai_responses') return r.stream ? 'OpenAI /v1/responses（流式）' : 'OpenAI /v1/responses'
@@ -86,6 +88,7 @@ const sections = computed(() => {
         { label: '实际发出', value: r.resolved_model || '—' },
         { label: '上游返回', value: r.upstream_model || '—' },
         { label: '接口', value: inboundAPI(r) },
+        ...(r.detail?.web_search ? [{ label: '联网搜索', value: r.detail.web_search.query, wide: true }] : []),
       ] as Field[],
     },
     {

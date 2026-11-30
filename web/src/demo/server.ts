@@ -394,7 +394,7 @@ const BUILTIN_SYSTEM_PROMPT =
   'You are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.\n' +
   'The USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.\n\n' +
   '（演示站省略其余内容，完整基线在自建实例上查看）'
-let requestHandling: RequestHandling = { remote_images_enabled: false, return_thoughts: true }
+let requestHandling: RequestHandling = { remote_images_enabled: false, return_thoughts: true, web_search: true }
 let retention: RetentionSettings = { enabled: true, days: 90 }
 // 告警通知：演示站不真的发送，发送测试直接算成功。
 const notifyDefaults: NotifySettings = {

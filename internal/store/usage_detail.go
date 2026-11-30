@@ -29,6 +29,13 @@ type UsageDetail struct {
 	// RequestBody 是这次失败请求的完整请求体有没有存下（开了"保存失败请求的正文"时）：saved 已交给后台保存，
 	// skipped 因限速或排队满没存；没开时为空。正文在 request_bodies 表里，按请求 ID 取。
 	RequestBody string `json:"request_body,omitempty"`
+	// WebSearch 是联网搜索请求的搜索词，不是搜索时为空。
+	WebSearch *UsageWebSearch `json:"web_search,omitempty"`
+}
+
+// UsageWebSearch 是一次联网搜索：Query 是发给上游搜索模型的搜索词（客户端最后一条用户消息，过长截断）。
+type UsageWebSearch struct {
+	Query string `json:"query"`
 }
 
 // 失败请求正文的保存结果（UsageDetail.RequestBody）。

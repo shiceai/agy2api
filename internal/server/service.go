@@ -45,6 +45,8 @@ type Service struct {
 	aliases modelAliases
 	// clientSystemAsUser 为真时把 Anthropic、Responses 入站客户端的 system 降为用户消息（见 anthropic_compat.go），默认开。
 	clientSystemAsUser atomic.Bool
+	// webSearch 为真时单独的联网搜索请求交给上游的搜索模型（见 anthropic_websearch.go），请求处理设置里的开关，默认开。
+	webSearch atomic.Bool
 	// oauth 是进行中的 Google 登录会话，零值可用。
 	oauth oauthSessions
 	// hubVersion 记官方 Antigravity 客户端的最新版本，后台定时查官方更新清单（见 hubversion.go），

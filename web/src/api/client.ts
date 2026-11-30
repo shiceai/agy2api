@@ -442,6 +442,8 @@ export interface UsageDetail {
   // saved 已保存（可在详情里下载，可能已被清理），skipped 因限速没存。
   request?: UsageRequestSummary
   request_body?: 'saved' | 'skipped'
+  // web_search 是联网搜索请求的搜索词（客户端最后一条用户消息，过长截断）。
+  web_search?: { query: string }
 }
 // UsageRequestSummary 是发给上游的请求的结构摘要：bytes 请求体（含信封）字节数，turns 对话条数、roles 按角色，
 // text_chars、system_chars 文字字符数，media 按 MIME 类型的内联数据（count、bytes）和文件引用（files），
@@ -631,10 +633,12 @@ export interface Warmup {
 export interface WarmupResponse {
   settings: Warmup
 }
-// RequestHandling 是请求处理开关：是否内联远程图片 URL、是否把思考内容返回给客户端。
+// RequestHandling 是请求处理开关：是否内联远程图片 URL、是否把思考内容返回给客户端、是否把 Claude Code 的
+// 联网搜索交给上游的搜索模型。
 export interface RequestHandling {
   remote_images_enabled: boolean
   return_thoughts: boolean
+  web_search: boolean
 }
 export interface RequestHandlingResponse {
   settings: RequestHandling

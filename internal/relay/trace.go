@@ -21,6 +21,8 @@ type trace struct {
 	// request、requestBody 是失败请求的结构摘要和正文保存结果（见 recordFailure），成功时为空。
 	request     *store.UsageRequestSummary
 	requestBody string
+	// webSearch 是联网搜索的搜索词（见 Request.WebSearchQuery），不是搜索时为 nil。
+	webSearch *store.UsageWebSearch
 }
 
 // cooldownWaitMs 返回等冷却的累计毫秒数，没等过时为 nil。
@@ -73,6 +75,7 @@ func (t *trace) detail(c *call, uerr *store.UsageError, cost *store.UsageCost) j
 		Affinity:    t.affinity,
 		Request:     t.request,
 		RequestBody: t.requestBody,
+		WebSearch:   t.webSearch,
 	}
 	// 账号检测的租约不占并发名额（Limit 为 0），不记并发占用。
 	if c.lease.Limit > 0 {

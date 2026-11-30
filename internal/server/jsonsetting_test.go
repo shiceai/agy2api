@@ -103,11 +103,11 @@ func TestJSONSettingEndpoints(t *testing.T) {
 	const rh = "/api/admin/settings/request-handling"
 	var h resp[requestHandlingView]
 	get(rh, &h)
-	if h.Settings != (requestHandlingView{RemoteImagesEnabled: false, ReturnThoughts: true}) {
+	if h.Settings != (requestHandlingView{RemoteImagesEnabled: false, ReturnThoughts: true, WebSearch: true}) {
 		t.Fatalf("请求处理默认值不对：%+v", h.Settings)
 	}
 	decode(t, doReq(t, srv, http.MethodPut, rh, nil, `{"remote_images_enabled":true}`), &h)
-	if h.Settings != (requestHandlingView{RemoteImagesEnabled: true, ReturnThoughts: true}) {
+	if h.Settings != (requestHandlingView{RemoteImagesEnabled: true, ReturnThoughts: true, WebSearch: true}) {
 		t.Fatalf("请求处理保存后读回不对：%+v", h.Settings)
 	}
 

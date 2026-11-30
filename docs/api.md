@@ -43,8 +43,16 @@ part 原样带回（图片和签名都要），再提新的要求；请求体上
   预置规则在后）。预置规则把 Claude 的官方名映射到号池里的 `claude-opus-5-5`、`claude-sonnet-5-5` 家族，Haiku 映射到
   `claude-sonnet-5-5-low`。在管理端"设置 → 模型别名"里可以关掉预置规则、加自定义规则（每行 `别名 => 目标`，可用 `*` 通配），
   并试解析一个模型名。所有接口都生效。
-- 不支持：Anthropic 的服务端工具（如 `web_search`，请求里有时去掉，其它工具照常）、文件 API（`file_id`）、批处理 API。
-  Antigravity 上的 Claude 不返回思考内容。
+- **联网搜索**（默认开）：Claude Code 的 WebSearch 工具发的是单独的搜索请求（工具只有 `web_search_20250305` 或
+  `web_search_20260209`，`tool_choice` 没禁止它），网关把最后一条用户消息作为搜索词交给上游的搜索模型（模型目录里官方客户端
+  搜索用的模型，如 `gemini-3.5-flash-lite`），结果按 Anthropic 服务端工具的格式返回：`server_tool_use`（上游实际搜的词）、
+  `web_search_tool_result`（来源的标题和链接）、带 `web_search_result_location` 引用的正文，`usage.server_tool_use.web_search_requests`
+  为 1。`allowed_domains` 限定搜索的网站，`blocked_domains`、`max_uses` 不支持。上游给的来源是 Google 的跳转链接，网关经账号
+  绑定的代理解析成真实地址（3 秒内解析不了的保留跳转链接）。上游只用非流式，客户端要流式时结果一次按流式事件写出。
+  用量记客户端请求的模型和实际用的搜索模型，详情里有搜索词。在"设置 → 请求处理 → 联网搜索"里关掉后，搜索工具和其它服务端工具
+  一样去掉、按普通请求回答。
+- 不支持：Anthropic 的其它服务端工具（如 `web_fetch`、`code_execution`，以及和自定义工具一起出现的 `web_search`，请求里有时去掉，
+  其它工具照常）、文件 API（`file_id`）、批处理 API。Antigravity 上的 Claude 不返回思考内容。
 - **客户端兼容**（默认开，作用于 Anthropic 和 OpenAI Responses 入站）：上游按系统提示里的客户端特征（Claude Code、Codex 等）拦截，返回
   伪装成额度耗尽的 429（实测与模型、入站协议无关，与措辞无关，删改单段也躲不掉；但上游只检查系统提示、不看对话内容）。
   开启后把客户端 system 整体降为开头的一条用户消息、系统提示留空即可放行，代价是客户端 system 从 system 级降到 user 级、

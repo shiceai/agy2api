@@ -118,7 +118,7 @@ func handleFetchModels(w http.ResponseWriter, r *http.Request) {
 			},
 		},
 		// 官方客户端挑模型用的信息：选择器里有 gemini-3-pro 的两档，gemini-3-pro 按档位分组；gemini-3-flash-high
-		// 是辅助用途（命令）的模型。对外列表因此是 gemini-3-pro 和 gemini-3-flash-high。
+		// 是辅助用途（命令、联网搜索）的模型。对外列表因此是 gemini-3-pro 和 gemini-3-flash-high。
 		"agentModelSorts": []any{map[string]any{"displayName": "Recommended", "groups": []any{
 			map[string]any{"modelIds": []any{"gemini-3-pro-high", "gemini-3-pro-low"}},
 		}}},
@@ -126,15 +126,21 @@ func handleFetchModels(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"thinkingSuffix": "low", "thinkingDisplayName": "Low"},
 			map[string]any{"thinkingSuffix": "high", "thinkingDisplayName": "High"},
 		}}},
-		"commandModelIds": []any{"gemini-3-flash-high"},
+		"commandModelIds":   []any{"gemini-3-flash-high"},
+		"webSearchModelIds": []any{"gemini-3-flash-high"},
 	})
 }
 
-// handleGenerate 回显一段文本，并带上用量，验证非流式解包。
+// handleGenerate 回显一段文本，并带上用量，验证非流式解包。搜索请求（requestType 为 web_search）回一段带来源和
+// 引用的结果。
 func handleGenerate(w http.ResponseWriter, r *http.Request) {
 	var env map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&env)
 	prompt := firstUserText(env)
+	if env["requestType"] == "web_search" {
+		writeJSON(w, webSearchResponse(prompt))
+		return
+	}
 	writeJSON(w, map[string]any{
 		"response": map[string]any{
 			"candidates": []any{
@@ -151,6 +157,31 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 			},
 		},
 	})
+}
+
+// webSearchResponse 是搜索请求的结果，形态同 2026-11-29 实测：正文第一句引用两个来源，第二句不带引用。
+// 来源链接直接给真实地址（真实上游是要解析的跳转链接），测试不用连外网。
+func webSearchResponse(query string) map[string]any {
+	cited := "第一句有来源。"
+	return map[string]any{"response": map[string]any{
+		"candidates": []any{map[string]any{
+			"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": cited + "第二句没有。"}}},
+			"finishReason": "STOP",
+			"groundingMetadata": map[string]any{
+				"webSearchQueries": []any{"searched: " + query},
+				"groundingChunks": []any{
+					map[string]any{"web": map[string]any{"uri": "https://example.com/a", "title": "example.com"}},
+					map[string]any{"web": map[string]any{"uri": "https://example.org/b", "title": "example.org"}},
+				},
+				"groundingSupports": []any{map[string]any{
+					"segment":               map[string]any{"endIndex": len(cited), "text": cited},
+					"groundingChunkIndices": []any{0, 1},
+				}},
+			},
+		}},
+		"modelVersion":  "gemini-3-flash-high",
+		"usageMetadata": map[string]any{"promptTokenCount": 70, "candidatesTokenCount": 20, "totalTokenCount": 90},
+	}}
 }
 
 // handleStreamGenerate 发送两条内容帧和一条带用量的终止帧。

@@ -23,6 +23,9 @@ type Request struct {
 	Body map[string]any
 	// Dropped 是去掉的不支持内容（服务端工具等），记日志用。
 	Dropped []string
+	// WebSearch 非空时这是单独的联网搜索请求（Claude Code 的 WebSearch 工具，见 websearch.go），count_tokens 不识别。
+	// Body 照常转换，入站接口按设置决定走搜索还是普通生成。
+	WebSearch *WebSearch
 }
 
 // InvalidError 是请求本身不合法（400）。
@@ -78,6 +81,9 @@ func ParseRequest(raw []byte, countOnly bool) (*Request, error) {
 		body["generationConfig"] = gen
 	}
 	req.Body = body
+	if !countOnly {
+		req.WebSearch = webSearchOnly(in)
+	}
 	return req, nil
 }
 

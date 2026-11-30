@@ -52,7 +52,7 @@ function discard() {
 }
 </script>
 
-<!-- 设置页"请求处理"标签：远程图片内联、思考内容返回。 -->
+<!-- 设置页"请求处理"标签：远程图片内联、思考内容返回、联网搜索。 -->
 <template>
   <div v-if="form" class="space-y-6">
     <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
@@ -74,6 +74,17 @@ function discard() {
         </template>
         <SettingRow label="返回思考内容" description="关闭后只返回最终回答" input-id="rh-thoughts">
           <Switch id="rh-thoughts" v-model="form.return_thoughts" />
+        </SettingRow>
+      </SettingCard>
+
+      <SettingCard title="联网搜索">
+        <template #info>
+          <p>Claude Code 的 WebSearch 工具发的是只带搜索工具的单独请求。开启后交给上游的搜索模型（官方客户端搜索用的模型）去搜，返回来源和带引用的回答，按一次调用记用量。</p>
+          <p>关闭后去掉搜索工具、按普通请求回答，模型拿不到网上的信息。只作用于 Anthropic 接口，带其它工具的请求里的搜索工具照旧去掉。</p>
+          <p>上游给的来源是 Google 的跳转链接，网关经账号绑定的代理解析成真实地址，解析不了的保留跳转链接。</p>
+        </template>
+        <SettingRow label="执行联网搜索" description="Claude Code 的 WebSearch 由上游代为搜索" input-id="rh-search">
+          <Switch id="rh-search" v-model="form.web_search" />
         </SettingRow>
       </SettingCard>
     </SettingGrid>

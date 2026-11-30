@@ -35,6 +35,12 @@ func errModelNotFound(model string) *Error {
 	return &Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "model not found: " + model, Err: ErrModelNotFound}
 }
 
+// errNoWebSearchModel 是号池目录里没有搜索模型时给联网搜索请求的错误（用 404：重试也一样，客户端不该重试）。
+func errNoWebSearchModel() *Error {
+	return &Error{Status: http.StatusNotFound, Code: "NOT_FOUND",
+		Message: "web search is unavailable: no account's model catalog lists a web search model", Err: ErrModelNotFound}
+}
+
 func errUnavailable(err error) *Error {
 	return &Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "upstream is temporarily unavailable, retry later", Err: err}
 }

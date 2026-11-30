@@ -55,6 +55,10 @@ func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	model := s.resolveModel(in.Model)
 	req := inboundRequest(r, model, in.Model, in.Stream)
+	search := in.WebSearch != nil && s.webSearch.Load()
+	if search {
+		webSearchRequest(&req, in)
+	}
 	if !keyAllowsModel(apiKeyFromContext(r.Context()), model) {
 		s.relay.RecordRejected(r.Context(), req, start, http.StatusForbidden,
 			relay.KindModelNotAllowed, "model "+model+" is not allowed for this API key")
@@ -64,7 +68,9 @@ func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 	if s.quotaExceeded(w, r, req, start) {
 		return
 	}
-	req.Body = in.Body
+	if !search {
+		req.Body = in.Body
+	}
 	resp, err := s.relay.Generate(r.Context(), req)
 	if err != nil {
 		writeRelayError(w, r, err, model, in.Stream)
@@ -72,6 +78,10 @@ func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Close()
 
+	if search {
+		writeWebSearch(w, r, resp, in)
+		return
+	}
 	if !in.Stream {
 		raw, err := io.ReadAll(resp.Body)
 		if err != nil {

@@ -135,8 +135,9 @@ claude
   in the pool by model aliases; Haiku, used for background tasks, maps to `claude-sonnet-5-5-low` by default and can be
   changed under Settings → Model aliases in the admin console.
 - Other models in the pool work too, including Gemini, e.g. `claude --model gemini-3-flash`.
-- Claude on Antigravity does not return its thinking, so Claude Code shows no thinking content; Anthropic server tools
-  (such as WebSearch) are not supported.
+- Claude Code's WebSearch is carried out by the upstream search model and returns source links and cited results (on by
+  default, can be turned off under Settings → Request handling); Anthropic's other server tools are not supported.
+- Claude on Antigravity does not return its thinking, so Claude Code shows no thinking content.
 - **Client compatibility (on by default)**: the upstream flags client fingerprints such as those of Claude Code and Codex
   in the system prompt and returns a 429 that looks like quota exhaustion. The gateway moves the client's system into a leading
   user message (only the system prompt is inspected, not the conversation), which gets the request through; the cost is

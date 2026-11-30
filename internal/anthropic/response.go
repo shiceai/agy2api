@@ -44,6 +44,13 @@ type Usage struct {
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 	OutputTokens             int64 `json:"output_tokens"`
+	// ServerToolUse 是服务端工具的调用次数，只有联网搜索的响应带。
+	ServerToolUse *ServerToolUsage `json:"server_tool_use,omitempty"`
+}
+
+// ServerToolUsage 是 usage.server_tool_use。
+type ServerToolUsage struct {
+	WebSearchRequests int `json:"web_search_requests"`
 }
 
 func usageFrom(u *geminiUsage) Usage {

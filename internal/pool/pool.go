@@ -671,6 +671,7 @@ func (p *Pool) Models() []antigravity.ModelInfo {
 				continue
 			}
 			old.Listed = old.Listed || m.Listed
+			old.WebSearch = old.WebSearch || m.WebSearch
 			if old.Family == "" {
 				old.Family, old.FamilyDisplayName = m.Family, m.FamilyDisplayName
 			}
