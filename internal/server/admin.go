@@ -57,6 +57,8 @@ type accountView struct {
 	QuotaSummaryAt int64                     `json:"quota_summary_at"`
 	// GroupID 是所在的分组，0 表示未分组；分组名称从分组列表接口取。
 	GroupID int64 `json:"group_id"`
+	// Tags 是账号的标签，按添加先后排。
+	Tags []string `json:"tags"`
 }
 
 // accountProxyView 是账号绑定的代理。
@@ -155,6 +157,7 @@ func (s *Service) toAccountViewWith(a *store.Account, snap accountSnapshot) acco
 		QuotaSummary:      antigravity.UnmarshalQuotaSummary(a.QuotaSummaryJSON),
 		QuotaSummaryAt:    a.QuotaSummaryAt,
 		GroupID:           a.GroupID,
+		Tags:              a.Tags,
 	}
 }
 
@@ -205,6 +208,8 @@ type accountSettingsRequest struct {
 	WeeklyQuota *string `json:"weekly_quota"`
 	// GroupID 是所在的分组，0 表示移出分组。
 	GroupID *int64 `json:"group_id"`
+	// Tags 是账号的全部标签（整体替换），空数组表示清空。
+	Tags *[]string `json:"tags"`
 }
 
 func (s *Service) adminUpdateAccountSettings(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +218,7 @@ func (s *Service) adminUpdateAccountSettings(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req accountSettingsRequest
-	if !decodeAdminJSON(w, r, 1<<10, &req) {
+	if !decodeAdminJSON(w, r, 1<<12, &req) {
 		return
 	}
 	if req.MaxConcurrency != nil && (*req.MaxConcurrency < 0 || *req.MaxConcurrency > 64) {
@@ -224,9 +229,17 @@ func (s *Service) adminUpdateAccountSettings(w http.ResponseWriter, r *http.Requ
 		adminError(w, http.StatusBadRequest, "weekly_quota must be empty (follow the global setting), on or off")
 		return
 	}
-	if req.MaxConcurrency == nil && req.WeeklyQuota == nil && req.GroupID == nil {
+	if req.MaxConcurrency == nil && req.WeeklyQuota == nil && req.GroupID == nil && req.Tags == nil {
 		adminError(w, http.StatusBadRequest, "nothing to change")
 		return
+	}
+	var tags []string
+	if req.Tags != nil {
+		var err error
+		if tags, err = normalizeTags(*req.Tags); err != nil {
+			adminError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if req.GroupID != nil {
 		if *req.GroupID < 0 {
@@ -251,6 +264,9 @@ func (s *Service) adminUpdateAccountSettings(w http.ResponseWriter, r *http.Requ
 			err = store.ErrNotFound
 		}
 	}
+	if err == nil && req.Tags != nil {
+		err = s.store.SetAccountTags(r.Context(), id, tags)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		adminError(w, http.StatusNotFound, "account not found")
 		return
@@ -268,6 +284,9 @@ func (s *Service) adminUpdateAccountSettings(w http.ResponseWriter, r *http.Requ
 	}
 	if req.GroupID != nil {
 		attrs = append(attrs, "group_id", *req.GroupID)
+	}
+	if req.Tags != nil {
+		attrs = append(attrs, "tags", tags)
 	}
 	slog.InfoContext(r.Context(), "已修改账号设置", attrs...)
 	s.reloadAccounts(r.Context())
@@ -383,13 +402,14 @@ func (s *Service) adminDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// adminBatchAccounts 批量启用、停用、删除账号或设置分组（set_group，group_id 为 0 表示移出分组）：
-// 一条语句落库，号池只重新加载一次。批量同步要请求上游，由管理端逐个调同步接口，不在这里做。
+// adminBatchAccounts 批量启用、停用、删除账号，设置分组（set_group，group_id 为 0 表示移出分组），加、去标签
+// （add_tags、remove_tags）：一个事务落库，号池只重新加载一次。批量同步要请求上游，由管理端逐个调同步接口，不在这里做。
 func (s *Service) adminBatchAccounts(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Action  string  `json:"action"`
-		IDs     []int64 `json:"ids"`
-		GroupID int64   `json:"group_id"`
+		Action  string   `json:"action"`
+		IDs     []int64  `json:"ids"`
+		GroupID int64    `json:"group_id"`
+		Tags    []string `json:"tags"`
 	}
 	if !decodeAdminJSON(w, r, 1<<16, &req) {
 		return
@@ -417,15 +437,35 @@ func (s *Service) adminBatchAccounts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n, err = s.store.SetAccountsGroup(r.Context(), req.IDs, req.GroupID)
+	case "add_tags", "remove_tags":
+		tags, terr := normalizeTags(req.Tags)
+		if terr == nil && len(tags) == 0 {
+			terr = errors.New("请填写标签")
+		}
+		if terr != nil {
+			adminError(w, http.StatusBadRequest, terr.Error())
+			return
+		}
+		req.Tags = tags
+		if req.Action == "add_tags" {
+			err = s.store.AddAccountsTags(r.Context(), req.IDs, tags)
+		} else {
+			err = s.store.RemoveAccountsTags(r.Context(), req.IDs, tags)
+		}
+		n = int64(len(req.IDs))
 	default:
-		adminError(w, http.StatusBadRequest, "action must be enable, disable, delete or set_group")
+		adminError(w, http.StatusBadRequest, "action must be enable, disable, delete, set_group, add_tags or remove_tags")
+		return
+	}
+	if errors.Is(err, store.ErrTooManyTags) {
+		adminError(w, http.StatusBadRequest, "有账号加上这些标签后超过 "+strconv.Itoa(store.AccountTagsMax)+" 个，没有加")
 		return
 	}
 	if err != nil {
 		adminError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	slog.InfoContext(r.Context(), "已批量处理账号", "action", req.Action, "ids", req.IDs, "group_id", req.GroupID, "affected", n)
+	slog.InfoContext(r.Context(), "已批量处理账号", "action", req.Action, "ids", req.IDs, "group_id", req.GroupID, "tags", req.Tags, "affected", n)
 	s.reloadAccounts(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"affected": n})
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -47,7 +48,9 @@ type Account struct {
 	ProxyURL      string
 	ProxyDisabled bool
 	// GroupID 是所在的分组（见 AccountGroup），0 表示未分组。
-	GroupID   int64
+	GroupID int64
+	// Tags 是账号的标签（见 tags.go），按添加先后排，没有时为空切片。
+	Tags      []string
 	CreatedAt int64
 	UpdatedAt int64
 }
@@ -110,12 +113,16 @@ var ErrConflict = errors.New("store: conflict")
 
 func scanAccount(enc Encryptor, row interface{ Scan(...any) error }) (*Account, error) {
 	var a Account
-	var rtEnc, csEnc, proxyEnc string
+	var rtEnc, csEnc, proxyEnc, tags string
 	if err := row.Scan(&a.ID, &a.Email, &a.Name, &a.ProjectID, &a.UserProjectID,
 		&rtEnc, &a.ClientID, &csEnc, &a.Scope, &a.UserAgent, &a.Status, &a.DisabledReason,
 		&a.MaxConcurrency, &a.ModelsJSON, &a.SyncedAt, &a.CreatedAt, &a.UpdatedAt,
 		&a.ModelsRefreshedAt, &a.SubscriptionJSON, &a.SubscriptionCheckedAt, &a.WeeklyQuota, &a.QuotaSummaryJSON, &a.QuotaSummaryAt,
-		&a.ProxyID, &proxyEnc, &a.ProxyDisabled, &a.GroupID); err != nil {
+		&a.ProxyID, &proxyEnc, &a.ProxyDisabled, &a.GroupID, &tags); err != nil {
+		return nil, err
+	}
+	a.Tags = []string{}
+	if err := json.Unmarshal([]byte(tags), &a.Tags); err != nil {
 		return nil, err
 	}
 	var err error
@@ -137,7 +144,8 @@ const accountCols = `id,email,name,project_id,user_project_id,refresh_token_enc,
 	client_secret_enc,scope,user_agent,status,disabled_reason,max_concurrency,models_json,synced_at,created_at,updated_at,
 	models_refreshed_at,subscription_json,subscription_checked_at,weekly_quota,quota_summary_json,quota_summary_at,COALESCE(proxy_id,0),
 	COALESCE((SELECT p.url_enc FROM proxies p WHERE p.id = accounts.proxy_id),''),
-	COALESCE((SELECT p.status = 'disabled' FROM proxies p WHERE p.id = accounts.proxy_id),0),COALESCE(group_id,0)`
+	COALESCE((SELECT p.status = 'disabled' FROM proxies p WHERE p.id = accounts.proxy_id),0),COALESCE(group_id,0),
+	(SELECT json_group_array(tag) FROM (SELECT tag FROM account_tags t WHERE t.account_id = accounts.id ORDER BY t.rowid))`
 
 // GetAccount 按 ID 读取账号。
 func (s *Store) GetAccount(ctx context.Context, enc Encryptor, id int64) (*Account, error) {
