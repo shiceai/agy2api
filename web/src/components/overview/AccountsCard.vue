@@ -9,7 +9,7 @@ import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/componen
 import InfoPopover from '@/components/InfoPopover.vue'
 
 // 概览的"账号"卡，三块：
-//   - 并发：进行中 / 能接请求的账号的并发上限之和，加默认并发、上限合计、空闲三个小格和调度方式；
+//   - 并发：进行中 / 能接请求的账号的并发上限之和，加默认并发、上限合计、空闲三个小格；
 //   - 今日账号用量：一行一个账号（首字母头像、名称、订阅档位、邮箱，右边请求、Token、最近使用），按请求数，最多 6 个；
 //   - 号池状态：可用数（含有模型在冷却的，和指标卡一致）、分布条和四个状态的列表（正常、冷却中、暂停、待处理）。
 // 够宽时三块并排；中等宽度时并发和号池状态并排、账号用量占一整行；手机上从上到下排。
@@ -20,8 +20,6 @@ const LIMIT = 6
 
 const inFlight = computed(() => props.liveTotal ?? props.pool.in_flight)
 const slotPct = computed(() => (props.pool.slots ? Math.min(100, (inFlight.value / props.pool.slots) * 100) : 0))
-const strategyNames: Record<string, string> = { round_robin: '轮询', smart: '智能', reset_first: '重置优先' }
-const stickyNames: Record<string, string> = { off: '关闭', preferred: '优先', strict: '严格' }
 
 // 号池状态：四组互斥，颜色和分布条一致，每组都有名称和数字（不只靠颜色）。note 是会变的补充（预热中几个、
 // 待处理里各类几个），没有时为空；每组是什么写在标题旁的 ⓘ 里。
@@ -102,11 +100,6 @@ const planOf = (a: AccountUsage) => (a.downgraded ? '已降档' : a.plan.replace
             <dd class="mt-0.5 text-lg font-semibold tabular-nums">{{ fmtNum(Math.max(0, pool.slots - inFlight)) }}</dd>
           </div>
         </dl>
-        <div class="rounded-xl bg-muted/50 px-3 py-2.5 text-sm">
-          <span class="text-muted-foreground">选号</span> {{ strategyNames[pool.strategy] ?? pool.strategy }}
-          <span class="mx-1.5 text-muted-foreground" aria-hidden="true">·</span>
-          <span class="text-muted-foreground">会话粘性</span> {{ stickyNames[pool.sticky] ?? pool.sticky }}
-        </div>
       </section>
 
       <!-- 今日账号用量：中等宽度时占一整行（排在最后） -->

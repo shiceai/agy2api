@@ -620,7 +620,7 @@ function overview(since: number): Overview {
   }
   const pool: PoolStatus = {
     total: accounts.length, available: 0, cooling: 0, warming: 0, paused: 0, disabled: 0, banned: 0, token_invalid: 0, unsynced: 0,
-    slots: 0, in_flight: lv.total, default_concurrency: scheduling.concurrency, strategy: scheduling.strategy, sticky: scheduling.sticky ? scheduling.sticky_mode : 'off',
+    slots: 0, in_flight: lv.total, default_concurrency: scheduling.concurrency,
   }
   for (const a of accounts) {
     if (a.status !== 'enabled') {

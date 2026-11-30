@@ -563,8 +563,6 @@ export interface PoolStatus {
   slots: number
   in_flight: number
   default_concurrency: number // 账号没有单独设置时的并发上限
-  strategy: string
-  sticky: string
 }
 // Overview 是概览：today 从请求里的 since（管理端传本地今天零点）起到现在，yesterday 是昨天同一时段（算较昨日），
 // totals 是全部用量（含已按保留期清理掉的，since 是统计起点）；hourly 是从起点起的 24 个小时，health 是 96 格。

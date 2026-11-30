@@ -49,7 +49,7 @@ type accountUsageView struct {
 	InFlight   int    `json:"in_flight"`
 }
 
-// poolView 是号池里各状态的账号数（互斥，按停用、未同步、暂停、冷却、预热、可用的顺序归类）、并发占用和调度方式。
+// poolView 是号池里各状态的账号数（互斥，按停用、未同步、暂停、冷却、预热、可用的顺序归类）和并发占用。
 type poolView struct {
 	Total int `json:"total"`
 	// Available 能接请求、没有模型在冷却；Cooling 有模型在冷却（其它模型照常可用）；Warming 是新号预热中（并发压低）。
@@ -67,9 +67,7 @@ type poolView struct {
 	Slots    int `json:"slots"`
 	InFlight int `json:"in_flight"`
 	// DefaultConcurrency 是账号没有单独设置时的并发上限（设置 → 账号调度）。
-	DefaultConcurrency int    `json:"default_concurrency"`
-	Strategy           string `json:"strategy"`
-	Sticky             string `json:"sticky"`
+	DefaultConcurrency int `json:"default_concurrency"`
 }
 
 func (s *Service) adminOverview(w http.ResponseWriter, r *http.Request) {
@@ -221,13 +219,13 @@ func accountUsage(stats []*store.AccountUsageStat, accounts []*store.Account, in
 	return out
 }
 
-// poolStatus 统计号池里各状态的账号数、并发上限之和和调度方式，只读内存。
+// poolStatus 统计号池里各状态的账号数和并发上限之和，只读内存。
 func (s *Service) poolStatus(accounts []*store.Account, inflight map[int64]int) poolView {
 	policy := s.relay.Policy()
 	cooldowns := s.relay.Cooldowns()
 	paused := s.relay.Paused()
 	warmup := s.relay.WarmupStatus()
-	v := poolView{Total: len(accounts), DefaultConcurrency: policy.Concurrency, Strategy: policy.Strategy, Sticky: policy.Sticky}
+	v := poolView{Total: len(accounts), DefaultConcurrency: policy.Concurrency}
 	for _, n := range inflight {
 		v.InFlight += n
 	}
