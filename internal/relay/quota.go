@@ -22,6 +22,9 @@ const (
 	quotaCallTimeout     = 30 * time.Second
 	// quotaAccountGap 是同一轮里两个账号之间的间隔，避免一起打到上游。
 	quotaAccountGap = 2 * time.Second
+	// downgradeRecheck 是查到付费档位从付费档降到 Starter 后复查的间隔，复查还是 Starter 才保存。上游偶尔返回一次
+	// Starter：2026-11-30 线上 3 号 12:51 查到 Starter，13:13 手动同步又是 Google AI Pro，期间请求都正常。
+	downgradeRecheck = 10 * time.Minute
 )
 
 // quotaRefresher 是后台刷新协程的状态，只在协程里访问。
@@ -33,12 +36,19 @@ type quotaRefresher struct {
 	// models、subs 记每个账号上次尝试的时间（失败也算）：失败后等满一个间隔再试，不每分钟重试。
 	models map[int64]time.Time
 	subs   map[int64]time.Time
+	// recheck 记查到降档、等复查的账号和复查时间（见 downgradeRecheck）。只在内存里：重启后没保存过的检查早已到期，照常再查。
+	recheck map[int64]time.Time
+}
+
+func newQuotaRefresher() *quotaRefresher {
+	return &quotaRefresher{models: map[int64]time.Time{}, subs: map[int64]time.Time{}, recheck: map[int64]time.Time{}}
 }
 
 // StartQuotaRefresh 启动后台额度刷新，Close 时停止。只调用一次，在 Reload 之后。task 记每轮刷新的结果，可为 nil。
 func (r *Relay) StartQuotaRefresh(task *ops.Task) {
 	ctx, cancel := context.WithCancel(context.Background())
-	q := &quotaRefresher{cancel: cancel, done: make(chan struct{}), task: task, models: map[int64]time.Time{}, subs: map[int64]time.Time{}}
+	q := newQuotaRefresher()
+	q.cancel, q.done, q.task = cancel, make(chan struct{}), task
 	syncQuotaTask(task, r.Policy().QuotaRefresh)
 	task.SetNext(time.Now().Add(quotaTick))
 	r.quota = q
@@ -107,6 +117,10 @@ func (r *Relay) refreshQuotas(ctx context.Context, q *quotaRefresher) {
 		now := time.Now()
 		models := due(now, a.ModelsRefreshedAt, q.models[a.ID], stagger(interval, a.ID))
 		sub := due(now, a.SubscriptionCheckedAt, q.subs[a.ID], stagger(subscriptionInterval, a.ID))
+		recheckAt, confirming := q.recheck[a.ID]
+		if confirming && !now.Before(recheckAt) {
+			sub = true
+		}
 		if !models && !sub {
 			continue
 		}
@@ -125,9 +139,16 @@ func (r *Relay) refreshQuotas(ctx context.Context, q *quotaRefresher) {
 		if sub {
 			q.subs[a.ID] = now
 		}
-		ok, err := r.refreshAccountQuota(ctx, a, models, sub)
+		ok, recheck, err := r.refreshAccountQuota(ctx, a, models, sub, confirming)
 		if ok {
 			changed = true
+		}
+		if sub {
+			if recheck {
+				q.recheck[a.ID] = now.Add(downgradeRecheck)
+			} else {
+				delete(q.recheck, a.ID)
+			}
 		}
 		total++
 		if err != nil {
@@ -154,7 +175,9 @@ func syncQuotaTask(task *ops.Task, interval time.Duration) {
 }
 
 // refreshAccountQuota 刷新一个账号的模型目录和（或）订阅信息，返回是否有写库；err 是第一个失败的原因（已记日志）。
-func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models, sub bool) (changed bool, failure error) {
+// 订阅从付费档降到 Starter 时先不保存，返回 recheck 让调用方过 downgradeRecheck 再查；confirming 表示这次就是复查，
+// 结果照常保存，复查没查成时也返回 recheck。
+func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models, sub, confirming bool) (changed, recheck bool, failure error) {
 	ctx, cancel := context.WithTimeout(ctx, quotaCallTimeout)
 	defer cancel()
 	log := slog.With("account_id", a.ID)
@@ -167,7 +190,7 @@ func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models
 	if err != nil {
 		log.WarnContext(ctx, "后台刷新额度失败：取令牌出错", "err", err)
 		fail("取令牌出错", err)
-		return false, failure
+		return false, sub && confirming, failure
 	}
 	cred := controlCredential(a, token)
 	if models && r.WeeklyQuotaOn(a.Account) && r.refreshQuotaSummary(ctx, a.ID, cred) {
@@ -199,24 +222,31 @@ func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models
 		if err != nil {
 			log.WarnContext(ctx, "检查订阅失败", "err", err)
 			fail("检查订阅失败", err)
-			return changed, failure
+			return changed, confirming, failure
 		}
 		old := antigravity.UnmarshalSubscription(a.SubscriptionJSON)
+		downgraded := s.Downgraded() && old.PaidTier != "" && !old.Downgraded()
+		if downgraded && !confirming {
+			log.InfoContext(ctx, "查到付费档位是 Starter，稍后复查确认", "paid_tier", s.PaidTier, "previous", old.PaidTier, "recheck_in", downgradeRecheck)
+			return changed, true, failure
+		}
 		if err := r.store.SetAccountSubscription(ctx, a.ID, antigravity.MarshalSubscription(s)); err != nil {
 			log.ErrorContext(ctx, "保存订阅信息失败", "err", err)
 			fail("保存订阅信息失败", err)
-			return changed, failure
+			return changed, confirming, failure
 		}
 		changed = true
 		log.DebugContext(ctx, "已检查订阅", "paid_tier", s.PaidTier)
 		switch {
-		case s.Downgraded() && !old.Downgraded():
+		case downgraded:
 			log.WarnContext(ctx, "账号付费档位降到 Starter，订阅可能已失效", "paid_tier", s.PaidTier, "previous", old.PaidTier)
+		case confirming:
+			log.InfoContext(ctx, "复查时付费档位正常，上次查到的 Starter 不作数", "paid_tier", s.PaidTier)
 		case s.PaidTier != old.PaidTier:
 			log.InfoContext(ctx, "账号付费档位变化", "paid_tier", s.PaidTier, "previous", old.PaidTier)
 		}
 	}
-	return changed, failure
+	return changed, false, failure
 }
 
 // WeeklyQuotaOn 报告账号要不要拉每周额度：账号自己设了开、关就按它，否则跟随全局设置（见 pool.Pool.WeeklyOn，

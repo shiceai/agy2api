@@ -33,7 +33,8 @@ func TestRefreshQuotas(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 
 	task := ops.NewTasks().Add("quota_refresh")
-	q := &quotaRefresher{task: task, models: map[int64]time.Time{}, subs: map[int64]time.Time{}}
+	q := newQuotaRefresher()
+	q.task = task
 	e.relay.refreshQuotas(ctx, q)
 	if fetch, load := e.up.counts(); fetch != 1 || load != 1 {
 		t.Fatalf("calls: fetch %d load %d, want 1 and 1", fetch, load)
@@ -79,7 +80,7 @@ func TestRefreshQuotas(t *testing.T) {
 	if err := e.relay.pool.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := e.relay.refreshAccountQuota(ctx, e.relay.pool.Accounts()[0], true, false); !ok {
+	if ok, _, _ := e.relay.refreshAccountQuota(ctx, e.relay.pool.Accounts()[0], true, false, false); !ok {
 		t.Fatal("刷新应有写库")
 	}
 	a, err = e.store.GetAccount(ctx, e.enc, id)
@@ -96,7 +97,7 @@ func TestRefreshQuotas(t *testing.T) {
 	p := e.relay.Policy()
 	p.QuotaRefresh = 0
 	e.relay.SetPolicy(p)
-	e.relay.refreshQuotas(ctx, &quotaRefresher{models: map[int64]time.Time{}, subs: map[int64]time.Time{}})
+	e.relay.refreshQuotas(ctx, newQuotaRefresher())
 	if fetch, _ := e.up.counts(); fetch != before {
 		t.Fatalf("refreshed while disabled: fetch %d, before %d", fetch, before)
 	}
@@ -107,13 +108,94 @@ func TestRefreshQuotasFailureWaitsInterval(t *testing.T) {
 	e := newEnv(t, "rt-a")
 	e.up.revoked["rt-a"] = true // 取令牌失败（并会停用账号）
 	task := ops.NewTasks().Add("quota_refresh")
-	q := &quotaRefresher{task: task, models: map[int64]time.Time{}, subs: map[int64]time.Time{}}
+	q := newQuotaRefresher()
+	q.task = task
 	e.relay.refreshQuotas(ctx, q)
 	if q.models[e.ids["rt-a"]].IsZero() {
 		t.Fatal("failed attempt not recorded")
 	}
 	if v := task.View(); v.Runs != 1 || v.Streak != 1 || v.LastError == "" {
 		t.Fatalf("task after failure: %+v", v)
+	}
+}
+
+// 后台检查查到付费档降到 Starter 时先不保存，过 downgradeRecheck 复查：恢复了就保存付费档，还是 Starter 才保存降档。
+func TestDowngradeRecheck(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "rt-a")
+	e.up.catalogs["rt-a"] = []string{"m1"}
+	e.up.paidTier["rt-a"] = "Google AI Pro"
+	id := e.ids["rt-a"]
+	q := newQuotaRefresher()
+	e.relay.refreshQuotas(ctx, q)
+
+	stored := func() (antigravity.Subscription, int64) {
+		t.Helper()
+		a, err := e.store.GetAccount(ctx, e.enc, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return antigravity.UnmarshalSubscription(a.SubscriptionJSON), a.SubscriptionCheckedAt
+	}
+	loads := func() int {
+		_, load := e.up.counts()
+		return load
+	}
+	// checkNow 让订阅检查到期（号池里的检查时间清零、清掉上次尝试的时间）。
+	checkNow := func() {
+		e.relay.pool.Accounts()[0].SubscriptionCheckedAt = 0
+		delete(q.subs, id)
+	}
+	if sub, _ := stored(); sub.PaidTier != "Google AI Pro" {
+		t.Fatalf("首次检查应保存付费档：%+v", sub)
+	}
+
+	// 上游返回一次 Starter：不保存，等复查；复查时间没到不再查。
+	e.up.paidTier["rt-a"] = "Antigravity Starter Quota"
+	checkNow()
+	before := loads()
+	e.relay.refreshQuotas(ctx, q)
+	if sub, _ := stored(); loads() != before+1 || sub.Downgraded() {
+		t.Fatalf("查到 Starter 应先不保存：loads %d→%d %+v", before, loads(), sub)
+	}
+	if at := q.recheck[id]; time.Until(at) < downgradeRecheck-time.Minute || time.Until(at) > downgradeRecheck {
+		t.Fatalf("应约 %v 后复查：%v", downgradeRecheck, at)
+	}
+	e.relay.refreshQuotas(ctx, q)
+	if loads() != before+1 {
+		t.Fatal("复查时间没到不应再查")
+	}
+
+	// 复查时恢复成付费档：保存付费档（更新检查时间），不再复查。
+	e.up.paidTier["rt-a"] = "Google AI Pro"
+	q.recheck[id] = time.Now().Add(-time.Second)
+	_, checkedBefore := stored()
+	time.Sleep(2 * time.Millisecond)
+	e.relay.refreshQuotas(ctx, q)
+	if sub, checked := stored(); loads() != before+2 || sub.PaidTier != "Google AI Pro" || checked <= checkedBefore {
+		t.Fatalf("复查恢复后应保存付费档：loads %d %+v %d", loads(), sub, checked)
+	}
+	if _, ok := q.recheck[id]; ok {
+		t.Fatal("复查完不应再留着")
+	}
+
+	// 复查时仍是 Starter：保存降档。
+	e.up.paidTier["rt-a"] = "Antigravity Starter Quota"
+	checkNow()
+	e.relay.refreshQuotas(ctx, q)
+	q.recheck[id] = time.Now().Add(-time.Second)
+	e.relay.refreshQuotas(ctx, q)
+	if sub, _ := stored(); !sub.Downgraded() {
+		t.Fatalf("复查仍是 Starter 应保存降档：%+v", sub)
+	}
+	if _, ok := q.recheck[id]; ok {
+		t.Fatal("确认降档后不应再复查")
+	}
+	// 已经是 Starter 时再查到 Starter 照常保存，不复查。
+	checkNow()
+	e.relay.refreshQuotas(ctx, q)
+	if _, ok := q.recheck[id]; ok {
+		t.Fatal("已是 Starter 不应复查")
 	}
 }
 
@@ -212,7 +294,7 @@ func TestControlPlaneUsesAccountProxy(t *testing.T) {
 	if len(accounts) != 1 || accounts[0].ProxyURL == "" {
 		t.Fatalf("账号应绑着代理：%+v", accounts)
 	}
-	_, _ = e.relay.refreshAccountQuota(ctx, accounts[0], true, true)
+	_, _, _ = e.relay.refreshAccountQuota(ctx, accounts[0], true, true, false)
 
 	e.up.mu.Lock()
 	fetch, load := e.up.fetchCalls, e.up.loadCalls
