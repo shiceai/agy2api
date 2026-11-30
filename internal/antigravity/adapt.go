@@ -5,7 +5,8 @@ import "strings"
 // adaptForModel 按上游实测结果调整请求（2026-11-23 用真实账号逐项验证）：
 //
 //   - Gemini：不支持 presencePenalty、frequencyPenalty（400 "Penalty is not enabled for this model"），去掉；
-//     stopSequences 正常生效，保留。
+//     stopSequences 正常生效，保留。不支持以模型消息结尾（400 "Requests ending with a model turn are not supported"，
+//     2026-11-29 实测；JanitorAI 等聊天客户端的"继续生成"会这样发），末尾补一条只有空格的用户消息（见 appendUserTurn）。
 //   - Claude：不支持预填充（400 "This model does not support assistant message prefill"），去掉末尾的
 //     模型消息；工具调用历史里 functionCall 必须带 id（400 "tool_use.id: Field required"），补上并与
 //     functionResponse 配对。多轮对话不需要占位思考块，不加。
@@ -19,6 +20,7 @@ func adaptForModel(inner map[string]any, p BuildParams) {
 			delete(gen, "presencePenalty")
 			delete(gen, "frequencyPenalty")
 		}
+		appendUserTurn(inner)
 	case strings.HasPrefix(lower, "claude"):
 		dropTrailingModelTurns(inner)
 		assignToolCallIDs(inner, conversationSeed(p.AccountID, p.Caller, inner))
@@ -40,6 +42,31 @@ func dropTrailingModelTurns(inner map[string]any) {
 		end--
 	}
 	inner["contents"] = contents[:end]
+}
+
+// appendUserTurn 在对话以模型消息结尾时补一条只有一个空格的用户消息，模型接着它上一条回复往下写（2026-11-29
+// 实测：补空格、"."、"Continue." 都放行，模型都接着写；空文本不行，上游照样报错，CLIProxyAPI 补的就是空文本）。
+// 用空格是不往对话里加词。最后一条模型消息带工具调用或工具结果时不补：调用要等结果、结果该在用户消息里，
+// 补了也不对，交给上游报错。
+func appendUserTurn(inner map[string]any) {
+	contents, _ := inner["contents"].([]any)
+	if len(contents) == 0 {
+		return
+	}
+	last, _ := contents[len(contents)-1].(map[string]any)
+	if last == nil || last["role"] != "model" {
+		return
+	}
+	parts, _ := last["parts"].([]any)
+	for _, p := range parts {
+		part, _ := p.(map[string]any)
+		_, call := part["functionCall"]
+		_, resp := part["functionResponse"]
+		if call || resp {
+			return
+		}
+	}
+	inner["contents"] = append(contents, map[string]any{"role": "user", "parts": []any{map[string]any{"text": " "}}})
 }
 
 type pendingCall struct {

@@ -30,7 +30,7 @@ func TestAdaptPenalties(t *testing.T) {
 	}
 }
 
-// Claude 去掉末尾的模型消息（不支持预填充）；Gemini 保留。
+// Claude 去掉末尾的模型消息（不支持预填充）；Gemini 保留，末尾补一条只有空格的用户消息。
 func TestAdaptDropsClaudePrefill(t *testing.T) {
 	body := `{"contents":[
 		{"role":"user","parts":[{"text":"count"}]},
@@ -40,8 +40,36 @@ func TestAdaptDropsClaudePrefill(t *testing.T) {
 	if len(claude) != 1 || claude[0].(map[string]any)["role"] != "user" {
 		t.Fatalf("Claude 应去掉末尾的模型消息：%s", mustJSON(t, claude))
 	}
-	if gemini := adaptedRequest(t, "gemini-2.5-flash", body)["contents"].([]any); len(gemini) != 3 {
+	if gemini := adaptedRequest(t, "gemini-2.5-flash", body)["contents"].([]any); len(gemini) != 4 {
 		t.Fatalf("Gemini 应保留预填充：%s", mustJSON(t, gemini))
+	}
+}
+
+// Gemini 不支持以模型消息结尾：末尾补一条只有空格的用户消息（客户端发来的空消息照旧被整理掉，于是也要补）；
+// 以用户消息结尾、最后一条模型消息带工具调用或工具结果时不补。
+func TestAdaptGeminiTrailingModelTurn(t *testing.T) {
+	const tail = `{"parts":[{"text":" "}],"role":"user"}`
+	for name, c := range map[string]struct {
+		contents string
+		appended bool
+	}{
+		"model text":         {`{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"text":"hello","thoughtSignature":"sig"}]}`, true},
+		"empty user dropped": {`{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"text":"hello"}]},{"role":"user","parts":[{"text":""}]}`, true},
+		"model thought only": {`{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"text":"thinking","thought":true}]}`, true},
+		"ends with user":     {`{"role":"user","parts":[{"text":"hi"}]}`, false},
+		"function call":      {`{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]}`, false},
+		"function response":  {`{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"functionResponse":{"name":"f","response":{}}}]}`, false},
+	} {
+		contents := adaptedRequest(t, "gemini-4-argon-high", `{"contents":[`+c.contents+`]}`)["contents"].([]any)
+		got := mustJSON(t, contents[len(contents)-1]) == tail && contents[len(contents)-2].(map[string]any)["role"] == "model"
+		if got != c.appended {
+			t.Errorf("%s: contents = %s", name, mustJSON(t, contents))
+		}
+	}
+	// Claude 照旧去掉末尾的模型消息，不补。
+	claude := adaptedRequest(t, "claude-sonnet-5-5-medium", `{"contents":[{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"text":"hello"}]}]}`)
+	if got := mustJSON(t, claude["contents"]); got != `[{"parts":[{"text":"hi"}],"role":"user"}]` {
+		t.Fatalf("claude contents = %s", got)
 	}
 }
 
