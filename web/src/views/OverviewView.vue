@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { Activity, CircleDollarSign, Coins, RefreshCw, Users } from '@lucide/vue'
 import { api, errorMessage, type HourlyUsage, type Overview, type UsageSummary } from '@/api/client'
 import { fmtNum, fmtShortTime, fmtTokens, todayStart } from '@/lib/utils'
@@ -126,6 +126,10 @@ const cards = computed(() => {
   ]
 })
 
+// 指标卡底部两格的排法四张一起变：有一张左右排放不下（按卡片名记），四张都改成上下排，看起来对称。
+const cramped = reactive<Record<string, boolean>>({})
+const stackDetails = computed(() => Object.values(cramped).some(Boolean))
+
 const trendModes: { value: TrendMode; label: string }[] = [
   { value: 'requests', label: '请求' },
   { value: 'tokens', label: 'Token' },
@@ -168,7 +172,7 @@ const availability = computed(() => {
 
     <!-- 四张指标卡：窄时两列两行，够宽时一行 -->
     <div class="grid grid-cols-2 gap-3 sm:gap-4 @5xl/main:grid-cols-4">
-      <MetricCard v-for="c in cards" :key="c.title" v-bind="c" />
+      <MetricCard v-for="c in cards" :key="c.title" v-bind="c" :stacked="stackDetails" @cramped="(v) => (cramped[c.title] = v)" />
     </div>
 
     <!-- 趋势和模型用量：够宽时左宽右窄并排 -->

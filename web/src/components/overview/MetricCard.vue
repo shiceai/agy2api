@@ -31,7 +31,10 @@ const props = defineProps<{
   details: [MetricDetail, MetricDetail]
   spark?: number[] // 最近几个小时的值，按时间升序
   ring?: { part: number; total: number } // 小环形图：part 占 total 的比例
+  stacked?: boolean // 底部两格改成上下排：同一排的卡片有一张放不下时由外面统一设上（见 cramped）
 }>()
+// cramped 报告这张卡底部两格左右排放不放得下（放不下为 true），外面汇总后设 stacked，同一排的卡片一起改排法。
+const emit = defineEmits<{ cramped: [value: boolean] }>()
 
 // 类名写全，Tailwind 才扫描得到；color 是渐变用的颜色变量（SVG 的 stop-color 没有对应的工具类）。
 const tones: Record<MetricTone, { chip: string; line: string; dot: string; color: string }> = {
@@ -102,10 +105,12 @@ function monotonePath(pts: [number, number][]): string {
   return d
 }
 
-// 底部两格放不放得下：量每格标签和数值文字的实际宽度（Range 量的是文字本身，不受当前排法影响），
-// 加上间距超过格子的内宽就算放不下；有一格放不下，两格一起改成上下排，同一张卡里高矮一致。
+// 底部两格放不放得下：量每格标签和数值文字的实际宽度（Range 量的是文字本身，不受当前排法影响，改排法后不会来回跳），
+// 加上间距超过格子的内宽就算放不下；有一格放不下，两格一起改成上下排，同一张卡里高矮一致，并报给外面（见 cramped）。
 const detailBox = ref<HTMLElement | null>(null)
-const stacked = ref(false)
+const cramped = ref(false)
+watch(cramped, (v) => emit('cramped', v))
+const stackDetails = computed(() => props.stacked || cramped.value)
 const GAP = 8
 function textWidth(el: Element | null): number {
   if (!el) return 0
@@ -115,7 +120,7 @@ function textWidth(el: Element | null): number {
 }
 function fitDetails() {
   const cells = detailBox.value ? [...detailBox.value.children] : []
-  stacked.value = cells.some((cell) => {
+  cramped.value = cells.some((cell) => {
     const st = getComputedStyle(cell)
     const inner = cell.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight)
     return textWidth(cell.querySelector('dt')) + GAP + textWidth(cell.querySelector('dd')) > inner
@@ -193,8 +198,9 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
           </text>
         </svg>
       </div>
-      <!-- 底部两格：够宽时左右两格、中间竖线，每格标签在左数值在右，有一格放不下时两格一起改成标签在上、数值在下
-           （stacked，见 fitDetails）；卡片窄（手机上两列）时上下两行，每行标签在左数值在右，不然数值放不下被截断 -->
+      <!-- 底部两格：够宽时左右两格、中间竖线，每格标签在左数值在右；这张或同一排别的卡有一格放不下时，两格一起改成
+           标签在上、数值在下（stackDetails，见 fitDetails）；卡片窄（手机上两列）时上下两行，每行标签在左数值在右，
+           不然数值放不下被截断 -->
       <dl
         ref="detailBox"
         class="grid grid-cols-1 divide-y rounded-lg bg-muted/60 text-xs @xl/main:grid-cols-2 @xl/main:divide-x @xl/main:divide-y-0"
@@ -202,7 +208,7 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
         <div
           v-for="d in details"
           :key="d.label"
-          :class="['min-w-0 px-2.5 py-1.5', stacked ? 'space-y-0.5' : 'flex items-baseline justify-between gap-2']"
+          :class="['min-w-0 px-2.5 py-1.5', stackDetails ? 'space-y-0.5' : 'flex items-baseline justify-between gap-2']"
           :title="d.title"
         >
           <dt class="shrink-0 truncate text-muted-foreground">{{ d.label }}</dt>
