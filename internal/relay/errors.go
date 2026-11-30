@@ -37,8 +37,7 @@ func errModelNotFound(model string) *Error {
 
 // errNoWebSearchModel 是号池目录里没有搜索模型时给联网搜索请求的错误（用 404：重试也一样，客户端不该重试）。
 func errNoWebSearchModel() *Error {
-	return &Error{Status: http.StatusNotFound, Code: "NOT_FOUND",
-		Message: "web search is unavailable: no account's model catalog lists a web search model", Err: ErrModelNotFound}
+	return &Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "web search is unavailable", Err: ErrModelNotFound}
 }
 
 func errUnavailable(err error) *Error {
@@ -55,22 +54,22 @@ func errRateLimited(retryAfter time.Duration, err error) *Error {
 	return &Error{
 		Status:     http.StatusTooManyRequests,
 		Code:       "RESOURCE_EXHAUSTED",
-		Message:    "all accounts for this model are rate limited or busy, retry later",
+		Message:    "this model is rate limited or busy, retry later",
 		RetryAfter: retryAfter,
 		Err:        err,
 	}
 }
 
-// errRequestRejected 是请求被拒（见 KindRequestRejected）时给客户端的错误：说明是多个账号都拒绝了这个请求，
-// 原样重试多半还是失败，让使用者去改请求而不是一直重试。
+// errRequestRejected 是请求被拒（见 KindRequestRejected）时给客户端的错误：说明这个请求本身可能被拒，原样重试多半
+// 还是失败，让使用者去改请求而不是一直重试。试了几个账号只进日志和用量，不告诉客户端（见 Error）。
 func errRequestRejected(accounts int, retryAfter time.Duration, err error) *Error {
 	return &Error{
 		Status: http.StatusTooManyRequests,
 		Code:   "RESOURCE_EXHAUSTED",
-		Message: fmt.Sprintf("upstream rate-limited this request on %d accounts; the request itself may be rejected, "+
-			"retrying it unchanged will likely fail again", accounts),
+		Message: "upstream repeatedly rate-limited this request; the request itself may be rejected, " +
+			"retrying it unchanged will likely fail again",
 		RetryAfter: retryAfter,
-		Err:        err,
+		Err:        fmt.Errorf("rejected on %d accounts: %w", accounts, err),
 	}
 }
 

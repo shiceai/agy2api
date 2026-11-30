@@ -451,7 +451,7 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 		if !ok {
 			e := errNoWebSearchModel()
 			slog.WarnContext(ctx, "号池目录里没有搜索模型", "model", req.Model)
-			r.RecordRejected(ctx, req, start, e.Status, KindModelNotFound, e.Message)
+			r.RecordRejected(ctx, req, start, e.Status, KindModelNotFound, "no web search model in the pool catalogs")
 			return nil, e
 		}
 		req.Model = model

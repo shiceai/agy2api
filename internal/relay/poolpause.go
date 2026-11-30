@@ -156,6 +156,7 @@ func (r *Relay) persistPause(ctx context.Context, p *PoolPause) {
 }
 
 // pausedError 在号池暂停中时返回给客户端的错误（503，Retry-After 到暂停结束），否则返回 nil。
+// 不说暂停的原因：有账号被封是内部情况（见 Error）。
 func (r *Relay) pausedError() *Error {
 	p := r.PoolPause()
 	if p == nil {
@@ -164,7 +165,7 @@ func (r *Relay) pausedError() *Error {
 	return &Error{
 		Status:     http.StatusServiceUnavailable,
 		Code:       "UNAVAILABLE",
-		Message:    "the account pool is paused after an account was suspended for terms of service violation, retry after the pause ends",
+		Message:    "upstream access is temporarily paused, retry later",
 		RetryAfter: retryAfter(time.Until(p.Until)),
 	}
 }
@@ -175,6 +176,7 @@ func (r *Relay) rejectIfPaused(ctx context.Context, req Request, start time.Time
 	if e == nil {
 		return nil
 	}
-	r.RecordRejected(ctx, req, start, e.Status, KindPoolPaused, e.Message)
+	// 用量里记真正的原因（管理端看），客户端只拿到 e.Message。
+	r.RecordRejected(ctx, req, start, e.Status, KindPoolPaused, "account pool paused after a terms of service suspension")
 	return e
 }
