@@ -21,7 +21,7 @@ function level(b: HealthBucket, future: boolean): Level {
   return r >= 0.99 ? 'ok' : r >= 0.9 ? 'warn' : 'bad'
 }
 const cellClass: Record<Level, string> = {
-  ok: 'bg-chart-success',
+  ok: 'bg-status-good',
   warn: 'bg-chart-warning',
   bad: 'bg-chart-failure',
   idle: 'bg-muted-foreground/20',
@@ -90,7 +90,7 @@ const cellRate = (b: HealthBucket) => (validOf(b) ? fmtRate(b.success / validOf(
 const cellWidth = (b: HealthBucket) => `${validOf(b) ? (b.success / validOf(b)) * 100 : 0}%`
 function countsOf(b: HealthBucket) {
   return [
-    { label: '成功', value: b.success, dot: 'bg-chart-success', bad: false },
+    { label: '成功', value: b.success, dot: 'bg-status-good', bad: false },
     { label: '上游错误', value: b.upstream, dot: 'bg-chart-failure', bad: true },
     { label: '本地错误', value: b.local, dot: 'bg-cat-2', bad: true },
     { label: '调用方原因', value: b.caller, dot: 'bg-muted-foreground/50', bad: false },

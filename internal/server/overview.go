@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/shiceai/agy2api/internal/antigravity"
 	"github.com/shiceai/agy2api/internal/relay"
 	"github.com/shiceai/agy2api/internal/store"
 )
@@ -37,11 +38,15 @@ type healthBucketView struct {
 	Caller   int64 `json:"caller"`   // 调用方自己造成的（见 relay.CallerFailure）
 }
 
-// accountUsageView 是一个账号今日的用量。Name 是账号名称（没有时是邮箱），账号已删除时为空。
+// accountUsageView 是一个账号今日的用量。Name 是账号名称（没有时是邮箱），账号已删除时 Name、Email 为空；
+// Plan 是订阅的付费档位（没有时是当前档位，还没检查过为空），Downgraded 表示付费档位降到了 Starter。
 type accountUsageView struct {
 	store.AccountUsageStat
-	Name     string `json:"name"`
-	InFlight int    `json:"in_flight"`
+	Name       string `json:"name"`
+	Email      string `json:"email"`
+	Plan       string `json:"plan"`
+	Downgraded bool   `json:"downgraded"`
+	InFlight   int    `json:"in_flight"`
 }
 
 // poolView 是号池里各状态的账号数（互斥，按停用、未同步、暂停、冷却、预热、可用的顺序归类）、并发占用和调度方式。
@@ -59,10 +64,12 @@ type poolView struct {
 	TokenInvalid int `json:"token_invalid"`
 	Unsynced     int `json:"unsynced"` // 还没同步出项目
 	// Slots 是能接请求的账号（可用、冷却、预热）的并发上限之和（预热中的按压低后的），InFlight 是进行中的请求数。
-	Slots    int    `json:"slots"`
-	InFlight int    `json:"in_flight"`
-	Strategy string `json:"strategy"`
-	Sticky   string `json:"sticky"`
+	Slots    int `json:"slots"`
+	InFlight int `json:"in_flight"`
+	// DefaultConcurrency 是账号没有单独设置时的并发上限（设置 → 账号调度）。
+	DefaultConcurrency int    `json:"default_concurrency"`
+	Strategy           string `json:"strategy"`
+	Sticky             string `json:"sticky"`
 }
 
 func (s *Service) adminOverview(w http.ResponseWriter, r *http.Request) {
@@ -187,18 +194,29 @@ func healthBuckets(since int64, counts []store.HealthCount) []healthBucketView {
 	return out
 }
 
-// accountUsage 给各账号今日的用量配上名称和进行中的请求数。
+// accountUsage 给各账号今日的用量配上名称、邮箱、订阅档位和进行中的请求数。
 func accountUsage(stats []*store.AccountUsageStat, accounts []*store.Account, inflight map[int64]int) []accountUsageView {
-	names := make(map[int64]string, len(accounts))
+	byID := make(map[int64]*store.Account, len(accounts))
 	for _, a := range accounts {
-		names[a.ID] = a.Name
-		if a.Name == "" {
-			names[a.ID] = a.Email
-		}
+		byID[a.ID] = a
 	}
 	out := make([]accountUsageView, 0, len(stats))
 	for _, st := range stats {
-		out = append(out, accountUsageView{AccountUsageStat: *st, Name: names[st.AccountID], InFlight: inflight[st.AccountID]})
+		v := accountUsageView{AccountUsageStat: *st, InFlight: inflight[st.AccountID]}
+		if a := byID[st.AccountID]; a != nil {
+			v.Name, v.Email = a.Name, a.Email
+			if v.Name == "" {
+				v.Name = a.Email
+			}
+			if a.SubscriptionJSON != "" {
+				sub := antigravity.UnmarshalSubscription(a.SubscriptionJSON)
+				v.Plan, v.Downgraded = sub.PaidTier, sub.Downgraded()
+				if v.Plan == "" {
+					v.Plan = sub.CurrentTier
+				}
+			}
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -209,7 +227,7 @@ func (s *Service) poolStatus(accounts []*store.Account, inflight map[int64]int) 
 	cooldowns := s.relay.Cooldowns()
 	paused := s.relay.Paused()
 	warmup := s.relay.WarmupStatus()
-	v := poolView{Total: len(accounts), Strategy: policy.Strategy, Sticky: policy.Sticky}
+	v := poolView{Total: len(accounts), DefaultConcurrency: policy.Concurrency, Strategy: policy.Strategy, Sticky: policy.Sticky}
 	for _, n := range inflight {
 		v.InFlight += n
 	}

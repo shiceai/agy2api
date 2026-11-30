@@ -611,7 +611,7 @@ function overview(since: number): Overview {
   for (const r of day) {
     if (!r.account_id) continue
     const a = accounts.find((x) => x.id === r.account_id)
-    const s = byAccount.get(r.account_id) ?? { account_id: r.account_id, name: a ? a.name || a.email : '', requests: 0, errors: 0, total_tokens: 0, last_at: 0, in_flight: lv.in_flight[String(r.account_id)] ?? 0 }
+    const s = byAccount.get(r.account_id) ?? { account_id: r.account_id, name: a ? a.name || a.email : '', email: a?.email ?? '', plan: a?.subscription?.paid_tier || a?.subscription?.current_tier || '', downgraded: !!a?.subscription?.downgraded, requests: 0, errors: 0, total_tokens: 0, last_at: 0, in_flight: lv.in_flight[String(r.account_id)] ?? 0 }
     s.requests++
     if (r.status_code < 200 || r.status_code >= 300) s.errors++
     s.total_tokens += r.total_tokens
@@ -620,7 +620,7 @@ function overview(since: number): Overview {
   }
   const pool: PoolStatus = {
     total: accounts.length, available: 0, cooling: 0, warming: 0, paused: 0, disabled: 0, banned: 0, token_invalid: 0, unsynced: 0,
-    slots: 0, in_flight: lv.total, strategy: scheduling.strategy, sticky: scheduling.sticky ? scheduling.sticky_mode : 'off',
+    slots: 0, in_flight: lv.total, default_concurrency: scheduling.concurrency, strategy: scheduling.strategy, sticky: scheduling.sticky ? scheduling.sticky_mode : 'off',
   }
   for (const a of accounts) {
     if (a.status !== 'enabled') {

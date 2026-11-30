@@ -533,10 +533,14 @@ export interface HealthBucket {
   local: number
   caller: number
 }
-// AccountUsage 是一个账号今日的用量；name 是名称（没有时是邮箱），账号已删除时为空。
+// AccountUsage 是一个账号今日的用量；name 是名称（没有时是邮箱），账号已删除时 name、email 为空；plan 是订阅的
+// 付费档位（如 Google AI Pro，没有时是当前档位，还没检查过为空），downgraded 表示付费档位降到了 Starter。
 export interface AccountUsage {
   account_id: number
   name: string
+  email: string
+  plan: string
+  downgraded: boolean
   requests: number
   errors: number
   total_tokens: number
@@ -558,6 +562,7 @@ export interface PoolStatus {
   unsynced: number
   slots: number
   in_flight: number
+  default_concurrency: number // 账号没有单独设置时的并发上限
   strategy: string
   sticky: string
 }

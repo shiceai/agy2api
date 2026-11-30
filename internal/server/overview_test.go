@@ -91,11 +91,11 @@ func TestOverviewDetails(t *testing.T) {
 	if ov.Totals.Requests != 4 || ov.Totals.Since != since-day+5 {
 		t.Fatalf("totals = %+v", ov.Totals)
 	}
-	if len(ov.ByAccount) != 1 || ov.ByAccount[0].AccountID != acct.ID || ov.ByAccount[0].Name == "" ||
+	if len(ov.ByAccount) != 1 || ov.ByAccount[0].AccountID != acct.ID || ov.ByAccount[0].Name == "" || ov.ByAccount[0].Email != acct.Email ||
 		ov.ByAccount[0].Requests != 2 || ov.ByAccount[0].Errors != 1 {
 		t.Fatalf("by account = %+v", ov.ByAccount)
 	}
-	if p := ov.Pool; p.Total != 1 || p.Available != 1 || p.Slots <= 0 || p.Strategy == "" {
+	if p := ov.Pool; p.Total != 1 || p.Available != 1 || p.Slots <= 0 || p.DefaultConcurrency <= 0 || p.Strategy == "" {
 		t.Fatalf("pool = %+v", p)
 	}
 	if h := ov.Hourly[0]; h.FirstTokenP50 == nil || *h.FirstTokenP50 != 800 || h.LatencyP50 == nil || *h.LatencyP50 != 2000 || h.CachedTokens != 40 {

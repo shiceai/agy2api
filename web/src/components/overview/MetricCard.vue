@@ -179,7 +179,7 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
             :r="R"
             fill="none"
             stroke-width="6"
-            class="stroke-chart-success"
+            class="stroke-status-good"
             :stroke-dasharray="`${ringFrac * C} ${C}`"
             transform="rotate(-90 26 26)"
           />
