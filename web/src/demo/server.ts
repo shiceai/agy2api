@@ -8,6 +8,7 @@ import catalogJson from './catalog.json'
 import type {
   QuotaSummary,
   Account,
+  AccountGroup,
   AccountList,
   AccountState,
   AccountUsage,
@@ -195,15 +196,17 @@ function newAccount(id: number, email: string, name: string, proxyId: number, ex
     id, email, name, project_id: `demo-project-${hex(5)}`, user_project_id: '', user_agent: userAgent, status: 'enabled',
     max_concurrency: 0, cooldowns: [], models: accountModels(id), models_refreshed_at: start - between(2, 14) * MIN,
     proxy_id: proxyId, proxy_paused_until: 0, subscription: proSubscription(), synced_at: start - between(1, 5) * DAY,
-    created_at: start - between(5, 9) * DAY, weekly_quota: '', quota_summary: null, quota_summary_at: 0, ...extra,
+    created_at: start - between(5, 9) * DAY, weekly_quota: '', quota_summary: null, quota_summary_at: 0, group_id: 0, tags: [], ...extra,
   }
 }
 const sonnet = resolve('claude-sonnet-5-5', 'medium')
 let accounts: DemoAccount[] = [
   newAccount(1, 'alice@example.com', 'Alice', 1, {
+    group_id: 1, tags: ['Pro', '美国'],
     weekly_quota: 'on', quota_summary: weeklySummary(0.96, 0.97, 1, 0.93), quota_summary_at: start - 6 * MIN,
   }),
   newAccount(2, 'bob@example.com', 'Bob', 2, {
+    group_id: 1, tags: ['Pro'],
     max_concurrency: 5,
     // Claude 和 GPT 的每周额度用完了：重置前选号不选它
     weekly_quota: 'on', quota_summary: weeklySummary(0.8, 0.62, 0.9, 0), quota_summary_at: start - 6 * MIN,
@@ -211,14 +214,28 @@ let accounts: DemoAccount[] = [
   }),
   // 刚导入的新号：打开"设置 → 预热节奏"后账号页显示预热进度
   newAccount(3, 'carol@example.com', 'Carol', 0, {
+    group_id: 2, tags: ['新号'],
     models: withoutCarbon(accountModels(3, 'gemini-3.8-flash')), created_at: start - 40 * MIN, synced_at: start - 40 * MIN,
   }),
-  newAccount(4, 'dave@example.com', 'Dave', 3),
+  newAccount(4, 'dave@example.com', 'Dave', 3, { group_id: 2, tags: ['美国'] }),
   newAccount(5, 'erin@example.com', 'Erin', 0, {
     status: 'disabled', disabled_reason: 'refresh token 已失效（invalid_grant）', subscription: null,
   }),
 ]
 let nextAccountId = 6
+
+// --- 分组 ---
+
+interface DemoGroup {
+  id: number
+  name: string
+  created_at: number
+}
+let groups: DemoGroup[] = [
+  { id: 1, name: '自用', created_at: start - 6 * DAY },
+  { id: 2, name: '团队', created_at: start - 5 * DAY },
+]
+let nextGroupId = 3
 
 // --- Key ---
 
@@ -230,9 +247,9 @@ interface DemoKey extends ApiKeySettings {
   last_used_at: number
 }
 let keys: DemoKey[] = [
-  { id: 1, name: 'Cursor 编辑器', prefix: 'agy-8fK2', status: 'enabled', created_at: start - 8 * DAY, last_used_at: 0, expires_at: 0, token_limit: 0, token_period: '', allowed_models: [] },
-  { id: 2, name: '团队共享', prefix: 'agy-Qw71', status: 'enabled', created_at: start - 7 * DAY, last_used_at: 0, expires_at: 0, token_limit: 2_000_000, token_period: 'day', allowed_models: ['gemini-*'] },
-  { id: 3, name: '临时测试', prefix: 'agy-Zp03', status: 'enabled', created_at: start - 6 * DAY, last_used_at: 0, expires_at: start - 2 * DAY, token_limit: 0, token_period: '', allowed_models: [] },
+  { id: 1, name: 'Cursor 编辑器', prefix: 'agy-8fK2', status: 'enabled', created_at: start - 8 * DAY, last_used_at: 0, expires_at: 0, token_limit: 0, token_period: '', allowed_models: [], group_ids: [] },
+  { id: 2, name: '团队共享', prefix: 'agy-Qw71', status: 'enabled', created_at: start - 7 * DAY, last_used_at: 0, expires_at: 0, token_limit: 2_000_000, token_period: 'day', allowed_models: ['gemini-*'], group_ids: [2] },
+  { id: 3, name: '临时测试', prefix: 'agy-Zp03', status: 'enabled', created_at: start - 6 * DAY, last_used_at: 0, expires_at: start - 2 * DAY, token_limit: 0, token_period: '', allowed_models: [], group_ids: [] },
 ]
 let nextKeyId = 4
 
@@ -829,6 +846,8 @@ on('DELETE', '/accounts/(\\d+)', (m) => {
 on('PUT', '/accounts/(\\d+)/settings', (m, _q, b) => {
   const a = findAccount(Number(m[1]))
   if (b.max_concurrency !== undefined) a.max_concurrency = Math.max(0, Number(b.max_concurrency) || 0)
+  if (b.group_id !== undefined) a.group_id = groupIdOrFail(Number(b.group_id) || 0)
+  if (b.tags !== undefined) a.tags = demoTags(b.tags as string[])
   if (b.weekly_quota !== undefined) {
     const mode = String(b.weekly_quota)
     if (mode !== '' && mode !== 'on' && mode !== 'off') return fail(400, 'weekly_quota must be empty (follow the global setting), on or off')
@@ -861,7 +880,26 @@ on('POST', '/accounts/(\\d+)/test', async (m, _q, b): Promise<ProbeResult> => {
 on('GET', '/accounts/(\\d+)/stats', (m, q) => accountStats(Number(m[1]), Number(q.get('since')) || 0))
 on('POST', '/accounts/batch', (_m, _q, b) => {
   const ids = new Set((b.ids as number[]) ?? [])
-  for (const a of accounts.filter((x) => ids.has(x.id))) {
+  const selected = accounts.filter((x) => ids.has(x.id))
+  if (b.action === 'set_group') {
+    const id = groupIdOrFail(Number(b.group_id) || 0)
+    for (const a of selected) a.group_id = id
+    return ok
+  }
+  if (b.action === 'add_tags' || b.action === 'remove_tags') {
+    const tags = demoTags((b.tags as string[]) ?? [])
+    if (!tags.length) return fail(400, '请填写标签')
+    const lower = tags.map((t) => t.toLowerCase())
+    if (b.action === 'remove_tags') {
+      for (const a of selected) a.tags = a.tags.filter((t) => !lower.includes(t.toLowerCase()))
+      return ok
+    }
+    const next = selected.map((a) => [...a.tags, ...tags.filter((t) => !a.tags.some((x) => x.toLowerCase() === t.toLowerCase()))])
+    if (next.some((t) => t.length > 10)) return fail(400, '有账号加上这些标签后超过 10 个，没有加')
+    selected.forEach((a, i) => (a.tags = next[i]))
+    return ok
+  }
+  for (const a of selected) {
     if (b.action === 'enable') a.status = 'enabled'
     if (b.action === 'disable') a.status = 'disabled'
     if (b.action === 'sync') a.synced_at = a.models_refreshed_at = Date.now()
@@ -906,6 +944,53 @@ const noOAuth = () => fail(400, '演示站不能真的登录 Google，可以在"
 on('POST', '/accounts/oauth/start', noOAuth)
 on('POST', '/accounts/oauth/complete', noOAuth)
 
+const groupView = (g: DemoGroup): AccountGroup => ({
+  ...g, updated_at: g.created_at,
+  accounts: accounts.filter((a) => a.group_id === g.id).length, keys: keys.filter((k) => k.group_ids.includes(g.id)).length,
+})
+function groupIdOrFail(id: number): number {
+  if (id && !groups.some((g) => g.id === id)) fail(404, '分组不存在，可能已被删除，刷新后再试')
+  return id
+}
+function groupNameOrFail(raw: unknown, except = 0): string {
+  const name = String(raw ?? '').trim()
+  if (!name) fail(400, '请填写分组名称')
+  if ([...name].length > 32) fail(400, '分组名称最多 32 个字')
+  if (groups.some((g) => g.id !== except && g.name.toLowerCase() === name.toLowerCase())) fail(409, '已有同名分组')
+  return name
+}
+// demoTags 和服务端一样：去空白、不分大小写去重，每个最多 20 字、最多 10 个。
+function demoTags(raw: string[]): string[] {
+  const out: string[] = []
+  for (const t of raw.map((x) => String(x).trim())) {
+    if (!t || out.some((x) => x.toLowerCase() === t.toLowerCase())) continue
+    if ([...t].length > 20) fail(400, `标签最多 20 个字：${t}`)
+    out.push(t)
+  }
+  if (out.length > 10) fail(400, '一个账号最多 10 个标签')
+  return out
+}
+on('GET', '/account-groups', () => ({ groups: groups.map(groupView) }))
+on('POST', '/account-groups', (_m, _q, b) => {
+  const g: DemoGroup = { id: nextGroupId++, name: groupNameOrFail(b.name), created_at: Date.now() }
+  groups.push(g)
+  return { group: groupView(g) }
+})
+on('PUT', '/account-groups/(\\d+)', (m, _q, b) => {
+  const g = groups.find((x) => x.id === Number(m[1])) ?? fail(404, '分组不存在，可能已被删除，刷新后再试')
+  g.name = groupNameOrFail(b.name, g.id)
+  return { group: groupView(g) }
+})
+on('DELETE', '/account-groups/(\\d+)', (m) => {
+  const id = Number(m[1])
+  groupIdOrFail(id)
+  const using = keys.filter((k) => k.group_ids.includes(id))
+  if (using.length) fail(409, `这些 API Key 限定了这个分组：${using.map((k) => k.name || k.prefix).join('、')}，先在 Key 里去掉它`)
+  groups = groups.filter((g) => g.id !== id)
+  for (const a of accounts) if (a.group_id === id) a.group_id = 0
+  return ok
+})
+
 on('GET', '/keys', () => ({ keys: keys.map(keyView) }))
 function keySettings(b: Body): ApiKeySettings {
   const name = String(b.name ?? '').trim()
@@ -913,6 +998,7 @@ function keySettings(b: Body): ApiKeySettings {
   return {
     name, expires_at: Number(b.expires_at) || 0, token_limit: Math.max(0, Number(b.token_limit) || 0),
     token_period: (b.token_period as ApiKeySettings['token_period']) ?? '', allowed_models: (b.allowed_models as string[]) ?? [],
+    group_ids: [...new Set(((b.group_ids as number[]) ?? []).map((id) => groupIdOrFail(Number(id))))].sort((x, y) => x - y),
   }
 }
 on('POST', '/keys', (_m, _q, b) => {

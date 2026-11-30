@@ -259,6 +259,18 @@ export interface Account {
   weekly_quota_on: boolean
   quota_summary: QuotaSummary | null
   quota_summary_at: number
+  // group_id 是所在的分组（0 为未分组），名称从分组列表取；tags 是标签，按添加先后排，只用来筛选和备注。
+  group_id: number
+  tags: string[]
+}
+// AccountGroup 是账号分组：Key 选了可用分组时只用这些分组的账号。accounts、keys 是分到这个组的账号数、选了它的 Key 数。
+export interface AccountGroup {
+  id: number
+  name: string
+  accounts: number
+  keys: number
+  created_at: number
+  updated_at: number
 }
 // Subscription 是 loadCodeAssist 返回的订阅档位。downgraded 表示付费档位降到了 Antigravity Starter Quota。
 export interface Subscription {
@@ -339,13 +351,14 @@ export interface OAuthStart {
 // TokenPeriod 是 Token 上限的周期，按服务器时区划分。
 export type TokenPeriod = 'day' | 'month' | 'total'
 // ApiKeySettings 是 Key 可修改的名称和限制：expires_at 为 0 表示永不过期，token_limit 为 0 表示不限，
-// allowed_models 为空表示不限制（支持 * 通配）。
+// allowed_models 为空表示不限制（支持 * 通配），group_ids 为空表示用全部账号。
 export interface ApiKeySettings {
   name: string
   expires_at: number
   token_limit: number
   token_period: TokenPeriod | ''
   allowed_models: string[]
+  group_ids: number[]
 }
 // ApiKey 是管理端的 Key：period_used 是本周期已用 Token（设了上限时），period_reset_at 是下次重置时间
 // （每天、每月；总量为 0），recent 是近 30 天的请求数和 Token 数。

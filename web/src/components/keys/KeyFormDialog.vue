@@ -2,22 +2,23 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Check, Copy } from '@lucide/vue'
-import { api, type ApiKey, type ApiKeySettings, type TokenPeriod } from '@/api/client'
+import { api, type AccountGroup, type ApiKey, type ApiKeySettings, type TokenPeriod } from '@/api/client'
 import { copyText } from '@/lib/clipboard'
 import { guideKey } from '@/lib/guide'
 import { fmtCompact, parseTokens, periodLabels } from '@/lib/keys'
 import { fmtTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import BaseDialog from '@/components/BaseDialog.vue'
-import ModelTagsInput from './ModelTagsInput.vue'
+import SuggestTagsInput from '@/components/SuggestTagsInput.vue'
 
-// 新建、编辑 API Key：名称、到期、Token 上限和周期、允许的模型。新建成功后在同一个弹窗里显示明文（只这一次）。
-// editing 为 null 时是新建。
+// 新建、编辑 API Key：名称、到期、Token 上限和周期、允许的模型、可用分组。新建成功后在同一个弹窗里显示明文（只这一次）。
+// editing 为 null 时是新建；groups 是账号分组，没有分组时不显示"可用分组"。
 const open = defineModel<boolean>('open', { required: true })
-const props = defineProps<{ editing: ApiKey | null }>()
+const props = defineProps<{ editing: ApiKey | null; groups: AccountGroup[] }>()
 const emit = defineEmits<{ saved: [] }>()
 
 type ExpiryMode = 'never' | '7' | '30' | '90' | 'date'
@@ -36,6 +37,7 @@ const expiryDate = ref('') // YYYY-MM-DD，到这一天结束为止有效
 const limitInput = ref('')
 const period = ref<TokenPeriod>('month')
 const models = ref<string[]>([])
+const groupIds = ref<number[]>([])
 const error = ref('')
 const busy = ref(false)
 const secret = ref('')
@@ -62,6 +64,7 @@ watch(open, async (o) => {
   limitInput.value = k?.token_limit ? fmtCompact(k.token_limit) : ''
   period.value = (k?.token_period || 'month') as TokenPeriod
   models.value = [...(k?.allowed_models ?? [])]
+  groupIds.value = [...(k?.group_ids ?? [])]
   error.value = ''
   secret.value = ''
   try {
@@ -72,6 +75,10 @@ watch(open, async (o) => {
     suggestions.value = []
   }
 })
+
+function toggleGroup(id: number, on: boolean | 'indeterminate') {
+  groupIds.value = on === true ? [...new Set([...groupIds.value, id])] : groupIds.value.filter((g) => g !== id)
+}
 
 const limit = computed(() => parseTokens(limitInput.value))
 // 到期时刻：预设按现在加天数；指定日期到那天结束（次日 0 点，本地时间）。编辑时日期没改就保留原值。
@@ -111,6 +118,8 @@ async function save() {
     token_limit: limit.value,
     token_period: limit.value > 0 ? period.value : '',
     allowed_models: models.value,
+    // 只提交还存在的分组（打开弹窗后分组可能被删了）
+    group_ids: groupIds.value.filter((id) => props.groups.some((g) => g.id === id)),
   }
   busy.value = true
   try {
@@ -191,8 +200,19 @@ async function copy() {
 
       <div class="grid gap-2">
         <Label for="key-models">允许的模型</Label>
-        <ModelTagsInput id="key-models" v-model="models" :suggestions="suggestions" placeholder="不限制" />
+        <SuggestTagsInput id="key-models" v-model="models" :suggestions="suggestions" placeholder="不限制" />
         <p class="text-xs text-muted-foreground">按客户端请求的模型名匹配，* 匹配任意字符，如 gemini-*。</p>
+      </div>
+
+      <div v-if="groups.length" class="grid gap-2" role="group" aria-labelledby="key-groups">
+        <span id="key-groups" class="text-sm leading-none">可用分组</span>
+        <div class="flex flex-wrap gap-x-4 gap-y-2">
+          <label v-for="g in groups" :key="g.id" class="flex cursor-pointer items-center gap-2 text-sm">
+            <Checkbox :model-value="groupIds.includes(g.id)" @update:model-value="(v) => toggleGroup(g.id, v)" />
+            {{ g.name }}
+          </label>
+        </div>
+        <p class="text-xs text-muted-foreground">不选用全部账号；选了只用这些分组的账号。</p>
       </div>
 
       <p v-if="error" class="text-sm text-destructive">{{ error }}</p>

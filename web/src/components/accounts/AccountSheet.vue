@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { RefreshCw, Stethoscope } from '@lucide/vue'
-import { api, type Account, type AccountStats, type Proxy } from '@/api/client'
+import { api, type Account, type AccountGroup, type AccountStats, type Proxy } from '@/api/client'
+import { tagDelimiter, tagMaxLength } from '@/lib/groups'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import SuggestTagsInput from '@/components/SuggestTagsInput.vue'
 import { cn, fmtAgo, fmtDuration, fmtNum, fmtRemaining, fmtShortTime, fmtSpan, fmtTime } from '@/lib/utils'
 import { quotaStale } from '@/lib/quota'
 import { fmtCost } from '@/lib/cost'
@@ -25,6 +28,7 @@ import { choiceOf, proxyValue } from '@/lib/proxy'
 // 调用情况（按每次上游尝试统计：次数、成功率、平均耗时、各模型明细、最近错误，错误可打开调用详情），最后是账号信息。
 const account = defineModel<Account | null>('account', { required: true })
 // quotaRefresh 是后台刷新额度的间隔（秒），weeklyQuota 是每周额度的全局开关（账号跟随全局时显示）。
+// groups 是账号分组，tagSuggestions 是所有账号上的标签（改标签时联想）。
 const props = defineProps<{
   lowQuota: number
   quotaRefresh: number
@@ -33,6 +37,8 @@ const props = defineProps<{
   inFlight: number
   syncing: boolean
   proxies: Proxy[]
+  groups: AccountGroup[]
+  tagSuggestions: string[]
 }>()
 // changed：检测改变了账号状态（冷却、停用、启用），列表要刷新。
 const emit = defineEmits<{ sync: [id: number]; changed: [] }>()
@@ -92,6 +98,66 @@ const hubVersion = (ua: string) => /antigravity\/hub\/(\S+)/.exec(ua ?? '')?.[1]
 const concurrencyText = computed(() =>
   shown.value?.max_concurrency ? String(shown.value.max_concurrency) : `${props.defaultConcurrency}（跟随全局）`,
 )
+
+// 分组就地修改：选一个分组或未分组。换账号时退出编辑。
+const editingGroup = ref(false)
+const groupChoice = ref('0')
+const groupError = ref('')
+const savingGroup = ref(false)
+const groupText = computed(() => props.groups.find((g) => g.id === shown.value?.group_id)?.name ?? '未分组')
+watch(
+  () => account.value?.id,
+  () => (editingGroup.value = false),
+)
+function editGroup() {
+  groupChoice.value = String(shown.value?.group_id ?? 0)
+  groupError.value = ''
+  editingGroup.value = true
+}
+async function saveGroup() {
+  const a = shown.value
+  if (!a) return
+  savingGroup.value = true
+  try {
+    await api.put(`/api/admin/accounts/${a.id}/settings`, { group_id: Number(groupChoice.value) })
+    editingGroup.value = false
+    emit('changed')
+  } catch (e) {
+    groupError.value = (e as Error).message
+  } finally {
+    savingGroup.value = false
+  }
+}
+
+// 标签就地修改：整体替换。换账号时退出编辑。
+const editingTags = ref(false)
+const tagsInput = ref<string[]>([])
+const tagsError = ref('')
+const savingTags = ref(false)
+watch(
+  () => account.value?.id,
+  () => (editingTags.value = false),
+)
+function editTags() {
+  tagsInput.value = [...(shown.value?.tags ?? [])]
+  tagsError.value = ''
+  editingTags.value = true
+  nextTick(() => document.getElementById('account-tags')?.focus())
+}
+async function saveTags() {
+  const a = shown.value
+  if (!a) return
+  savingTags.value = true
+  try {
+    await api.put(`/api/admin/accounts/${a.id}/settings`, { tags: tagsInput.value })
+    editingTags.value = false
+    emit('changed')
+  } catch (e) {
+    tagsError.value = (e as Error).message
+  } finally {
+    savingTags.value = false
+  }
+}
 
 // 并发上限就地修改：留空表示跟随全局默认值（设置 → 账号调度）。换账号时退出编辑。
 // 账号信息里就地改绑代理（直连或某个代理）。
@@ -325,6 +391,56 @@ async function saveConcurrency() {
             <section class="py-5">
               <h3 class="mb-2.5 text-sm font-semibold">账号信息</h3>
               <dl class="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
+                <dt :class="['text-muted-foreground', editingGroup && 'pt-1.5']">分组</dt>
+                <dd>
+                  <div v-if="!editingGroup" class="flex items-center gap-3">
+                    <span :class="!shown.group_id && 'text-muted-foreground'">{{ groupText }}</span>
+                    <Button variant="link" size="xs" class="h-auto px-0" @click="editGroup">修改</Button>
+                  </div>
+                  <form v-else class="space-y-1.5" @submit.prevent="saveGroup">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <Select v-model="groupChoice">
+                        <SelectTrigger size="sm" class="w-44" aria-label="分组"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem v-for="g in groups" :key="g.id" :value="String(g.id)">{{ g.name }}</SelectItem>
+                          <SelectItem value="0">未分组</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Button type="submit" size="sm" :disabled="savingGroup">保存</Button>
+                      <Button type="button" variant="ghost" size="sm" @click="editingGroup = false">取消</Button>
+                    </div>
+                    <p class="text-xs text-muted-foreground">
+                      {{ groups.length ? '选了可用分组的 Key 只用对应分组的账号。' : '还没有分组，在账号页顶部"分组"里新建。' }}
+                    </p>
+                    <p v-if="groupError" class="text-xs text-destructive">{{ groupError }}</p>
+                  </form>
+                </dd>
+                <dt :class="['text-muted-foreground', editingTags && 'pt-1.5']">标签</dt>
+                <dd>
+                  <div v-if="!editingTags" class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <div v-if="shown.tags?.length" class="flex flex-wrap gap-1.5">
+                      <span v-for="t in shown.tags" :key="t" class="rounded-md bg-secondary px-1.5 py-0.5 text-xs">{{ t }}</span>
+                    </div>
+                    <span v-else class="text-muted-foreground">—</span>
+                    <Button variant="link" size="xs" class="h-auto px-0" @click="editTags">修改</Button>
+                  </div>
+                  <form v-else class="space-y-1.5" @submit.prevent="saveTags">
+                    <SuggestTagsInput
+                      id="account-tags"
+                      v-model="tagsInput"
+                      :suggestions="tagSuggestions"
+                      :delimiter="tagDelimiter"
+                      :maxlength="tagMaxLength"
+                      placeholder="输入后回车"
+                    />
+                    <div class="flex items-center gap-2">
+                      <Button type="submit" size="sm" :disabled="savingTags">保存</Button>
+                      <Button type="button" variant="ghost" size="sm" @click="editingTags = false">取消</Button>
+                    </div>
+                    <p class="text-xs text-muted-foreground">只用来筛选和备注，不影响调度；最多 10 个。</p>
+                    <p v-if="tagsError" class="text-xs text-destructive">{{ tagsError }}</p>
+                  </form>
+                </dd>
                 <dt class="text-muted-foreground">项目</dt>
                 <dd class="wrap-anywhere">{{ shown.project_id || '—' }}</dd>
                 <template v-if="shown.user_project_id">

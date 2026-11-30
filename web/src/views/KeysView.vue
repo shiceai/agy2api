@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { FileText, Plug, Plus, Trash2, Power, PowerOff } from '@lucide/vue'
-import { api, errorMessage, type ApiKey } from '@/api/client'
+import { api, errorMessage, type AccountGroup, type ApiKey } from '@/api/client'
 import { fmtAgo, fmtTime, fmtTokens } from '@/lib/utils'
 import { fmtCost } from '@/lib/cost'
 import { expiryText, fmtCompact, keyState, keyStateBadge, periodLabels } from '@/lib/keys'
@@ -48,7 +48,18 @@ const editing = ref<ApiKey | null>(null)
 const detail = ref<ApiKey | null>(null)
 
 
+// 账号分组：编辑 Key 时选可用分组，详情里显示名称。取不到时当作没有分组，不影响 Key 列表。
+const groups = ref<AccountGroup[]>([])
+async function loadGroups() {
+  try {
+    groups.value = (await api.get<{ groups: AccountGroup[] }>('/api/admin/account-groups')).groups ?? []
+  } catch {
+    groups.value = []
+  }
+}
+
 async function load() {
+  loadGroups()
   try {
     const res = await api.get<{ keys: ApiKey[] }>('/api/admin/keys')
     keys.value = res.keys ?? []
@@ -210,7 +221,7 @@ const keyLink =
     <TablePagination v-if="showList && keys.length" v-model:page="page" v-model:page-size="pageSize" :total="keys.length" unit="个" />
 
     <!-- 编辑弹窗会从详情面板里打开，要盖在面板上面：两者都传送到 body、层级相同，后挂载的在上，所以弹窗放后面 -->
-    <KeySheet v-model:api-key="detail" @edit="edit" />
-    <KeyFormDialog v-model:open="formOpen" :editing="editing" @saved="load" />
+    <KeySheet v-model:api-key="detail" :groups="groups" @edit="edit" />
+    <KeyFormDialog v-model:open="formOpen" :editing="editing" :groups="groups" @saved="load" />
   </div>
 </template>

@@ -1,10 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, FileText, Minus, Network, RefreshCw, Trash2, Plus, Power, PowerOff } from '@lucide/vue'
+import { Check, Ellipsis, FileText, FolderInput, Folders, Minus, Network, RefreshCw, Tag, Trash2, Plus, Power, PowerOff } from '@lucide/vue'
 import { toast, type ExternalToast } from 'vue-sonner'
-import { api, isUnauthorized, errorMessage, ApiError, type Account, type AccountList, type AccountState, type Proxy, type WarmupState } from '@/api/client'
+import {
+  api,
+  isUnauthorized,
+  errorMessage,
+  ApiError,
+  type Account,
+  type AccountGroup,
+  type AccountList,
+  type AccountState,
+  type Proxy,
+  type WarmupState,
+} from '@/api/client'
 import { fmtAgo } from '@/lib/utils'
+import { allTags, fetchGroups, hasTag } from '@/lib/groups'
 import { stickyActionCell, stickyActionHead, useColumnPrefs, type ColumnDef } from '@/lib/columns'
 import { useLive } from '@/lib/live'
 import { usePaged } from '@/lib/pagination'
@@ -12,10 +24,13 @@ import { useConfirm } from '@/lib/confirm'
 import { toastError } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import ColumnSettings from '@/components/ColumnSettings.vue'
 import CooldownBadge from '@/components/CooldownBadge.vue'
+import AccountLabels from '@/components/accounts/AccountLabels.vue'
 import LoadError from '@/components/LoadError.vue'
 import PageActions from '@/components/PageActions.vue'
 import PoolPauseAlert from '@/components/PoolPauseAlert.vue'
@@ -28,6 +43,9 @@ import AddAccountDialog from '@/components/accounts/AddAccountDialog.vue'
 import AccountSheet from '@/components/accounts/AccountSheet.vue'
 import AccountProxy from '@/components/accounts/AccountProxy.vue'
 import AssignProxyDialog from '@/components/accounts/AssignProxyDialog.vue'
+import BatchTagsDialog from '@/components/accounts/BatchTagsDialog.vue'
+import GroupsDialog from '@/components/accounts/GroupsDialog.vue'
+import SetGroupDialog from '@/components/accounts/SetGroupDialog.vue'
 import SelectionBar from '@/components/SelectionBar.vue'
 import SegmentedControl from '@/components/SegmentedControl.vue'
 import TablePagination from '@/components/TablePagination.vue'
@@ -42,7 +60,8 @@ function hubVersion(ua: string): string {
 }
 const accounts = ref<Account[]>([])
 // 宽屏表格的可选列：显示哪些、什么顺序在"显示列"里设置，存在浏览器本地。勾选框、账号和操作列固定。
-// 名称（详情顶部有）、项目、客户端默认隐藏，常见宽度下表格放得下。
+// 名称（详情顶部有）、项目、客户端默认隐藏，常见宽度下表格放得下。分组和标签不单独占列，放在账号列的邮箱下面
+// （AccountLabels）：行本来就因为额度占两行，不增加行高，也不占表格宽度。
 const columnDefs: ColumnDef[] = [
   { key: 'name', label: '名称', defaultVisible: false },
   { key: 'plan', label: '套餐', defaultVisible: true },
@@ -83,38 +102,81 @@ const busy = ref<number | null>(null)
 // 加载失败又没有数据时只显示失败提示，不显示"还没有账号"。
 const showList = computed(() => !loadError.value || accounts.value.length > 0)
 
-// 按状态筛选（和概览的号池状态一致，概览点过来时带 ?state=）：筛选写进地址，刷新后保持；勾选和批量操作只作用于筛出的账号。
+// 账号分组（筛选、详情里改分组、批量设置分组）和所有账号上的标签（筛选、联想）。
+const groups = ref<AccountGroup[]>([])
+const tags = computed(() => allTags(accounts.value))
+const groupName = (id: number) => groups.value.find((g) => g.id === id)?.name ?? ''
+
+// 按状态筛选（和概览的号池状态一致，概览点过来时带 ?state=），按分组（?group=，none 是未分组）、标签（?tag=）筛选：
+// 筛选写进地址，刷新后保持；勾选和批量操作只作用于筛出的账号。
 type StateFilter = 'all' | AccountState
 const stateLabels: Record<AccountState, string> = { ok: '正常', cooling: '冷却中', paused: '暂停', pending: '待处理' }
 const stateKeys = Object.keys(stateLabels) as AccountState[]
 const queryState = (v: unknown): StateFilter => (typeof v === 'string' && v in stateLabels ? (v as AccountState) : 'all')
+const queryText = (v: unknown) => (typeof v === 'string' ? v : '')
 const stateFilter = ref<StateFilter>(queryState(route.query.state))
-// 已经在账号页时点侧边栏的"账号"（地址去掉 state）或从概览再点过来：组件不重建，跟着地址变。
+// groupFilter：'' 不筛，'none' 未分组，其余是分组 ID；tagFilter：'' 不筛，其余是标签。
+const groupFilter = ref(queryText(route.query.group))
+const tagFilter = ref(queryText(route.query.tag))
+// 已经在账号页时点侧边栏的"账号"（地址去掉筛选）或从概览再点过来：组件不重建，跟着地址变。
 watch(
-  () => route.query.state,
-  (v) => (stateFilter.value = queryState(v)),
+  () => [route.query.state, route.query.group, route.query.tag],
+  ([s, g, t]) => {
+    stateFilter.value = queryState(s)
+    groupFilter.value = queryText(g)
+    tagFilter.value = queryText(t)
+  },
 )
-const visible = computed(() => (stateFilter.value === 'all' ? accounts.value : accounts.value.filter((a) => a.state === stateFilter.value)))
+// 分组被删掉、标签没有账号再用后，地址里的条件不再生效，当作不筛（下拉框也显示"全部"）。
+const activeGroup = computed(() =>
+  groupFilter.value === 'none' || groups.value.some((g) => String(g.id) === groupFilter.value) ? groupFilter.value : '',
+)
+const activeTag = computed(() => tags.value.find((t) => t.toLowerCase() === tagFilter.value.toLowerCase()) ?? '')
+const visible = computed(() =>
+  accounts.value.filter(
+    (a) =>
+      (stateFilter.value === 'all' || a.state === stateFilter.value) &&
+      (!activeGroup.value || String(a.group_id || 'none') === activeGroup.value) &&
+      (!activeTag.value || hasTag(a, activeTag.value)),
+  ),
+)
 // 选项只写名称，和用量页的分段控件一致（各类有几个看概览的号池状态）。
 const stateOptions: { value: StateFilter; label: string }[] = [
   { value: 'all', label: '全部' },
   ...stateKeys.map((k) => ({ value: k as StateFilter, label: stateLabels[k] })),
 ]
-function setStateFilter(v: StateFilter) {
-  stateFilter.value = v
-  router.replace({ query: { ...route.query, state: v === 'all' ? undefined : v } })
+// setFilter 改一个筛选条件并写进地址，勾选里去掉筛掉的账号。
+function setFilter(key: 'state' | 'group' | 'tag', v: string) {
+  if (key === 'state') stateFilter.value = v as StateFilter
+  else if (key === 'group') groupFilter.value = v
+  else tagFilter.value = v
+  const empty = key === 'state' ? v === 'all' : !v
+  router.replace({ query: { ...route.query, [key]: empty ? undefined : v } })
   const ids = new Set(visible.value.map((a) => a.id))
   selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
 }
+// 表格里点分组、标签筛选，再点一次取消。
+const filterGroup = (a: Account) => setFilter('group', activeGroup.value === String(a.group_id) ? '' : String(a.group_id))
+const filterTag = (t: string) => setFilter('tag', activeTag.value.toLowerCase() === t.toLowerCase() ? '' : t)
+// Select 的选项不能是空串：不筛用 all。
+const groupSelect = computed({ get: () => activeGroup.value || 'all', set: (v: string) => setFilter('group', v === 'all' ? '' : v) })
+const tagSelect = computed({ get: () => activeTag.value || 'all', set: (v: string) => setFilter('tag', v === 'all' ? '' : v) })
 // 分页（浏览器里分，每页条数记在本地）：筛选变化时回到第 1 页。
 const { page, pageSize, pageItems } = usePaged(visible, 'agy2api_accounts_page_size')
-watch(stateFilter, () => (page.value = 1))
-const emptyText = computed(() => (stateFilter.value === 'all' ? '' : `没有${stateLabels[stateFilter.value]}的账号`))
+watch([stateFilter, activeGroup, activeTag], () => (page.value = 1))
+const emptyText = computed(() => {
+  if (activeGroup.value || activeTag.value) return '没有符合筛选条件的账号'
+  return stateFilter.value === 'all' ? '' : `没有${stateLabels[stateFilter.value]}的账号`
+})
 
 const showAdd = ref(false)
 // 代理列表：添加账号、分配代理、详情改绑时选。
 const proxies = ref<Proxy[]>([])
 const showAssign = ref(false)
+// 分组管理、批量设置分组、批量编辑标签的弹窗。
+const showGroups = ref(false)
+const showSetGroup = ref(false)
+const showTags = ref(false)
 const addTab = ref<'google' | 'import'>('google')
 // refresh token 已失效的账号重新走一遍 Google 登录：邮箱相同会换上新凭据，并重新启用。
 function reauthorize() {
@@ -139,8 +201,16 @@ async function loadProxies() {
     // 代理列表只在选代理时用，取不到不影响账号列表
   }
 }
+async function loadGroups() {
+  try {
+    groups.value = await fetchGroups()
+  } catch {
+    // 分组只在筛选、改分组时用，取不到不影响账号列表
+  }
+}
 async function load() {
   loadProxies()
+  loadGroups()
   try {
     const res = await api.get<AccountList>('/api/admin/accounts')
     accounts.value = res.accounts ?? []
@@ -305,13 +375,40 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     <PageActions>
       <!-- 显示列只对表格有用：和表格同一个容器查询，卡片布局时不显示 -->
       <div class="hidden @min-[68rem]/main:block"><ColumnSettings v-model="columns" :defs="columnDefs" /></div>
+      <Button variant="outline" size="sm" @click="showGroups = true"><Folders />分组</Button>
       <Button size="sm" @click="showAdd = true"><Plus />添加账号</Button>
     </PageActions>
 
     <LoadError v-if="loadError" :message="loadError" />
     <PoolPauseAlert v-if="live.poolPause.value" :pause="live.poolPause.value" @resumed="live.refresh()" />
 
-    <SegmentedControl v-if="accounts.length" :model-value="stateFilter" :options="stateOptions" label="状态" @update:model-value="setStateFilter" />
+    <!-- 筛选：状态；有分组、有标签时再加分组、标签下拉框 -->
+    <div v-if="accounts.length" class="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <SegmentedControl :model-value="stateFilter" :options="stateOptions" label="状态" @update:model-value="(v) => setFilter('state', v)" />
+      <div v-if="groups.length" class="flex items-center gap-2">
+        <span class="text-sm text-muted-foreground" aria-hidden="true">分组</span>
+        <Select v-model="groupSelect">
+          <SelectTrigger size="sm" class="min-w-24" aria-label="分组"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部</SelectItem>
+            <SelectItem value="none">未分组</SelectItem>
+            <SelectSeparator />
+            <SelectItem v-for="g in groups" :key="g.id" :value="String(g.id)">{{ g.name }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div v-if="tags.length" class="flex items-center gap-2">
+        <span class="text-sm text-muted-foreground" aria-hidden="true">标签</span>
+        <Select v-model="tagSelect">
+          <SelectTrigger size="sm" class="min-w-24" aria-label="标签"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部</SelectItem>
+            <SelectSeparator />
+            <SelectItem v-for="t in tags" :key="t" :value="t">{{ t }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+    </div>
 
     <!-- 内容区放不下默认列时：卡片列表。按内容区宽度（容器查询）切换，侧边栏收起展开都准；
          默认列实测约需 67rem，阈值 68rem（改默认列时重新量） -->
@@ -325,6 +422,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
         />
         <div class="min-w-0 flex-1 space-y-1.5">
           <button type="button" :class="['block max-w-full truncate text-left text-sm', emailLink]" @click="detail = a">{{ a.email }}</button>
+          <AccountLabels :account="a" :group="groupName(a.group_id)" @group="filterGroup(a)" @tag="filterTag" />
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <StatusBadge :enabled="a.status === 'enabled'" />
             <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
@@ -401,8 +499,10 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
             <TableCell class="pr-0 pl-4">
               <Checkbox :model-value="selected.has(a.id)" :aria-label="`选择 ${a.email}`" @update:model-value="(v) => check(a.id, v)" />
             </TableCell>
-            <TableCell>
+            <!-- 账号：邮箱，下面是分组和标签（点击按它筛选） -->
+            <TableCell class="py-1.5">
               <button type="button" :class="['text-left', emailLink]" @click="detail = a">{{ a.email }}</button>
+              <AccountLabels :account="a" :group="groupName(a.group_id)" class="mt-1" @group="filterGroup(a)" @tag="filterTag" />
             </TableCell>
             <template v-for="key in columns.visible" :key="key">
               <TableCell v-if="key === 'name'" class="text-muted-foreground">{{ a.name || '—' }}</TableCell>
@@ -478,9 +578,20 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
         <span v-if="batchBusy === 'sync'" class="tabular-nums"><span class="max-sm:hidden">同步中 </span>{{ syncProgress }}</span>
         <span v-else class="max-sm:sr-only">同步</span>
       </Button>
-      <Button variant="ghost" size="sm" class="max-sm:px-2" :disabled="!!batchBusy" @click="showAssign = true">
-        <Network /><span class="max-sm:sr-only">分配代理</span>
-      </Button>
+      <!-- 分配代理、设置分组、编辑标签：手机上一行放不下，收进"更多"菜单 -->
+      <Button variant="ghost" size="sm" class="max-sm:hidden" :disabled="!!batchBusy" @click="showAssign = true"><Network />分配代理</Button>
+      <Button variant="ghost" size="sm" class="max-sm:hidden" :disabled="!!batchBusy" @click="showSetGroup = true"><FolderInput />设置分组</Button>
+      <Button variant="ghost" size="sm" class="max-sm:hidden" :disabled="!!batchBusy" @click="showTags = true"><Tag />编辑标签</Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <Button variant="ghost" size="sm" class="px-2 sm:hidden" :disabled="!!batchBusy"><Ellipsis /><span class="sr-only">更多</span></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" class="min-w-36">
+          <DropdownMenuItem @select="showAssign = true"><Network />分配代理</DropdownMenuItem>
+          <DropdownMenuItem @select="showSetGroup = true"><FolderInput />设置分组</DropdownMenuItem>
+          <DropdownMenuItem @select="showTags = true"><Tag />编辑标签</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <Button
         variant="ghost"
         size="sm"
@@ -494,6 +605,9 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
 
     <AddAccountDialog v-model:open="showAdd" v-model:tab="addTab" :proxies="proxies" @added="load" />
     <AssignProxyDialog v-model:open="showAssign" :ids="[...selected]" :proxies="proxies" @done="load" />
+    <GroupsDialog v-model:open="showGroups" :groups="groups" @changed="load" />
+    <SetGroupDialog v-model:open="showSetGroup" :ids="[...selected]" :groups="groups" @done="load" @manage="showGroups = true" />
+    <BatchTagsDialog v-model:open="showTags" :ids="[...selected]" :accounts="accounts" @done="load" />
     <AccountSheet
       v-model:account="detail"
       :low-quota="lowQuota"
@@ -503,6 +617,8 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
       :in-flight="detail ? inFlightOf(detail) : 0"
       :syncing="!!detail && busy === detail.id"
       :proxies="proxies"
+      :groups="groups"
+      :tag-suggestions="tags"
       @sync="sync"
       @changed="load"
     />

@@ -44,7 +44,8 @@ APIs (Claude Code, Codex, the OpenAI SDK and others connect directly), and comes
   and Codex sessions and `X-Session-Id`; a short detour to another account keeps the binding), per-account
   concurrency limits
 - **Account management**: add accounts with Google sign-in or bulk import, automatic token refresh, automatic disabling
-  of revoked accounts, per-account testing; per-model quota display, with optional weekly quota
+  of revoked accounts, per-account testing; per-model quota display, with optional weekly quota; groups and tags for
+  filtering and batch actions
 - **Lower the ban risk**: by default, requests carry the official client's base system prompt and declare a client version from a
   verified official build (kept current with official releases automatically, no gateway upgrade needed), so the upstream sees
   something closer to the official client; when it blocks Claude Code or Codex by
@@ -52,7 +53,7 @@ APIs (Claude Code, Codex, the OpenAI SDK and others connect directly), and comes
   ramp-up) and request pacing (spacing out a single account's requests); optional ban protection that pauses the whole pool
   for a while after an account is banned for terms of service violations
 - **Egress proxies**: bind each account to a fixed egress proxy (http, https, socks5)
-- **API keys**: expiry, token limits, allowed models
+- **API keys**: expiry, token limits, allowed models, allowed account groups
 - **Overview**: today's requests, tokens and cost with the change from yesterday, plus all-time totals that survive the
   cleanup of old records; hourly request, token and latency trends, account pool status and per-account usage, and request
   availability in 15-minute slots

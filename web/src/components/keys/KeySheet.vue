@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArrowRight, Pencil } from '@lucide/vue'
-import { api, type ApiKey, type KeyModelStat } from '@/api/client'
+import { api, type AccountGroup, type ApiKey, type KeyModelStat } from '@/api/client'
 import { expiryText, fmtCompact, fmtLeft, keyState, keyStateBadge, periodLabels } from '@/lib/keys'
 import { cn, fmtAgo, fmtDuration, fmtNum, fmtTime, fmtTokens } from '@/lib/utils'
 import { fmtCost, sumCost } from '@/lib/cost'
@@ -14,15 +14,17 @@ import QuotaMeter from '@/components/QuotaMeter.vue'
 import SegmentedControl from '@/components/SegmentedControl.vue'
 
 // API Key 详情：在 Key 列表点"详情"打开（右侧面板，手机上占满）。上半部分是限制（到期、Token 上限和本周期用量、
-// 允许的模型），下半部分是所选时间范围内的用量（按最终请求统计：请求、成功率、Token、平均耗时、各模型明细），
-// 可以跳到用量页按这个 Key 筛选。
+// 允许的模型、可用分组），下半部分是所选时间范围内的用量（按最终请求统计：请求、成功率、Token、平均耗时、各模型明细），
+// 可以跳到用量页按这个 Key 筛选。groups 是账号分组，用来显示分组名称。
 const key = defineModel<ApiKey | null>('apiKey', { required: true })
+const props = defineProps<{ groups: AccountGroup[] }>()
 defineEmits<{ edit: [k: ApiKey] }>()
 const router = useRouter()
 
 // 关闭时保留最后显示的 Key，淡出动画里不变空。
 const shown = ref<ApiKey | null>(null)
 watch(key, (k) => k && (shown.value = k), { immediate: true })
+const groupNames = computed(() => (shown.value?.group_ids ?? []).map((id) => props.groups.find((g) => g.id === id)?.name ?? `#${id}`))
 
 type RangeKey = '24h' | '7d' | '30d'
 const ranges: { value: RangeKey; label: string; ms: number }[] = [
@@ -137,6 +139,14 @@ function openUsage() {
                     <span v-for="m in shown.allowed_models" :key="m" class="rounded-md bg-secondary px-1.5 py-0.5 text-xs">{{ m }}</span>
                   </div>
                   <span v-else>不限制</span>
+                </dd>
+
+                <dt class="text-muted-foreground">可用分组</dt>
+                <dd>
+                  <div v-if="groupNames.length" class="flex flex-wrap gap-1.5">
+                    <span v-for="n in groupNames" :key="n" class="rounded-md bg-secondary px-1.5 py-0.5 text-xs">{{ n }}</span>
+                  </div>
+                  <span v-else>全部账号</span>
                 </dd>
               </dl>
             </section>
