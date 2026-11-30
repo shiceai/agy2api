@@ -150,9 +150,9 @@
   /* 概览趋势图：成功蓝、失败红，经 dataviz 校验（色盲区分度、对比度）；暗色下蓝色提亮一级。 */
   --chart-success: #2a78d6;
   --chart-failure: #d03b3b;
-  /* 额度条的严重程度：充足用成功蓝，偏低用状态色 warning，快用完用失败红（旁边都有百分比文字，不只靠颜色）。 */
+  /* 额度条、磁盘用量条的严重程度：充足用状态绿（status-good），偏低用状态色 warning，快用完用失败红（旁边都有百分比文字，不只靠颜色）。 */
   --chart-warning: #fab219;
-  /* 状态"正常"（dataviz 的状态色 good，浅色深色同一个）：请求健康的正常格、号池的正常账号。和状态 warning（chart-warning）、
+  /* 状态"正常"（dataviz 的状态色 good，浅色深色同一个）：请求健康的正常格、号池的正常账号、额度和磁盘用量充足。和状态 warning（chart-warning）、
      critical（chart-failure）配套，都带文字或图例，不只靠颜色。趋势图的成功柱是数据系列，仍用成功蓝（和失败红配对，色盲可分）。 */
   --status-good: #0aac23;
   /* 分类色（dataviz 校验过的前 4 个槽位，按顺序相邻使用）：用量详情的 Token 构成横条。 */

@@ -1,6 +1,6 @@
 import type { Account, ModelInfo, QuotaBucket, QuotaSummary } from '@/api/client'
 
-// 额度条的严重程度：快用完（<20%）红，偏低（<50%）黄，其余蓝。
+// 额度条的严重程度：快用完（<20%）红，偏低（<50%）黄，其余是状态绿（和概览的"正常"同色）。
 export type Severity = 'ok' | 'warning' | 'critical'
 export function severity(remaining: number): Severity {
   if (remaining < 0.2) return 'critical'
@@ -8,7 +8,7 @@ export function severity(remaining: number): Severity {
   return 'ok'
 }
 export const severityColor: Record<Severity, string> = {
-  ok: 'var(--chart-success)',
+  ok: 'var(--status-good)',
   warning: 'var(--chart-warning)',
   critical: 'var(--chart-failure)',
 }

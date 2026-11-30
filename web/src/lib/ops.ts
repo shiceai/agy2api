@@ -35,12 +35,12 @@ export const opsTasks: Record<string, { label: string; description: string; to?:
   hub_version: { label: '官方版本检查', description: '刷新 UA 构建表，查官方客户端版本' },
 }
 
-// diskColor 是磁盘用量条的颜色，阈值和服务端体检一样：剩余不到 2% 或 200 MB 红，不到 10% 或 1 GB 黄，其余蓝。
+// diskColor 是磁盘用量条的颜色，阈值和服务端体检一样：剩余不到 2% 或 200 MB 红，不到 10% 或 1 GB 黄，其余状态绿。
 export function diskColor(d: OpsDisk): string {
   const ratio = d.total > 0 ? d.avail / d.total : 1
   if (ratio < 0.02 || d.avail < 200 * 2 ** 20) return 'var(--chart-failure)'
   if (ratio < 0.1 || d.avail < 2 ** 30) return 'var(--chart-warning)'
-  return 'var(--chart-success)'
+  return 'var(--status-good)'
 }
 
 export const deploymentText: Record<string, string> = { docker: 'Docker', systemd: 'systemd', binary: '直接运行' }
