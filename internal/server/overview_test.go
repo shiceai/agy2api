@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shiceai/agy2api/internal/pool"
 	"github.com/shiceai/agy2api/internal/store"
 )
 
@@ -105,6 +106,17 @@ func TestOverviewDetails(t *testing.T) {
 		t.Fatalf("health 0 = %+v", b)
 	}
 
+	// 账号列表带状态，和概览一致。
+	var list struct {
+		Accounts []struct {
+			State string `json:"state"`
+		} `json:"accounts"`
+	}
+	decode(t, doReq(t, srv, http.MethodGet, "/api/admin/accounts", nil, ""), &list)
+	if len(list.Accounts) != 1 || list.Accounts[0].State != stateOK {
+		t.Fatalf("account list state = %+v", list.Accounts)
+	}
+
 	// 停用账号后归到停用。
 	if err := st.SetAccountStatus(ctx, acct.ID, store.StatusDisabled, "手动停用"); err != nil {
 		t.Fatal(err)
@@ -116,6 +128,48 @@ func TestOverviewDetails(t *testing.T) {
 		decode(t, resp, &v)
 		if v.Pool.Disabled != 1 || v.Pool.Available != 0 || v.Pool.Slots != 0 {
 			t.Fatalf("pool after disable = %+v", v.Pool)
+		}
+		decode(t, doReq(t, srv, http.MethodGet, "/api/admin/accounts", nil, ""), &list)
+		if list.Accounts[0].State != statePending {
+			t.Fatalf("disabled account state = %s", list.Accounts[0].State)
+		}
+	}
+}
+
+// 账号状态归类：停用 → 未同步 → 暂停 → 冷却 → 预热 → 可用，四类给账号页筛选。
+func TestClassifyAccount(t *testing.T) {
+	snap := accountSnapshot{
+		cooldowns: map[int64][]pool.CooldownInfo{4: {{Model: "m"}}, 5: {{Model: "m"}}},
+		paused:    map[int64]time.Time{3: time.Now().Add(time.Minute)},
+		warmup:    map[int64]pool.WarmupState{5: {Limit: 1}, 6: {Limit: 1}},
+	}
+	acct := func(id int64, mut func(*store.Account)) *store.Account {
+		a := &store.Account{ID: id, Status: store.StatusEnabled, ProjectID: "p", ProxyID: 1}
+		if mut != nil {
+			mut(a)
+		}
+		return a
+	}
+	for _, c := range []struct {
+		a            *store.Account
+		requireProxy bool
+		class        accountClass
+		state        string
+	}{
+		{acct(1, func(a *store.Account) { a.Status = store.StatusDisabled }), false, classDisabled, statePending},
+		{acct(2, func(a *store.Account) { a.ProjectID = "" }), false, classUnsynced, statePending},
+		{acct(3, nil), false, classPaused, statePaused},
+		{acct(7, func(a *store.Account) { a.ProxyDisabled = true }), false, classPaused, statePaused},
+		{acct(8, func(a *store.Account) { a.ProxyID = 0 }), true, classPaused, statePaused},
+		{acct(8, func(a *store.Account) { a.ProxyID = 0 }), false, classAvailable, stateOK},
+		{acct(4, nil), false, classCooling, stateCooling},
+		{acct(5, nil), false, classCooling, stateCooling}, // 冷却优先于预热
+		{acct(6, nil), false, classWarming, stateOK},
+		{acct(9, nil), false, classAvailable, stateOK},
+	} {
+		got := classifyAccount(c.a, snap, c.requireProxy)
+		if got != c.class || got.state() != c.state {
+			t.Errorf("account %d (requireProxy %v): class %d state %s, want %d %s", c.a.ID, c.requireProxy, got, got.state(), c.class, c.state)
 		}
 	}
 }

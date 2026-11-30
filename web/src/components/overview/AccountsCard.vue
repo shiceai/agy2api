@@ -186,13 +186,19 @@ const planOf = (a: AccountUsage) => (a.downgraded ? '已降档' : a.plan.replace
           />
         </div>
         <div v-else class="h-2.5 rounded-full bg-muted" aria-hidden="true" />
-        <!-- 四个状态：一行一个，数量为 0 的也列出（灰色），表示这一类没有 -->
-        <ul class="divide-y rounded-xl bg-muted/50 text-sm">
-          <li v-for="s in states" :key="s.key" class="flex min-w-0 items-center gap-2.5 px-3 py-2">
-            <span :class="['size-2.5 shrink-0 rounded-[3px]', s.color]" aria-hidden="true" />
-            <span class="shrink-0">{{ s.label }}</span>
-            <span v-if="s.note" class="min-w-0 truncate text-xs text-muted-foreground" :title="s.note">{{ s.note }}</span>
-            <span :class="['ml-auto shrink-0 font-semibold tabular-nums', !s.count && 'text-muted-foreground']">{{ s.count }}</span>
+        <!-- 四个状态：一行一个，数量为 0 的也列出（灰色），表示这一类没有；点一行到账号页看这一类（带 ?state= 筛选） -->
+        <ul class="divide-y overflow-hidden rounded-xl bg-muted/50 text-sm">
+          <li v-for="s in states" :key="s.key">
+            <RouterLink
+              :to="{ path: '/accounts', query: { state: s.key } }"
+              :title="`在账号页查看${s.label}的账号`"
+              class="flex min-w-0 items-center gap-2.5 px-3 py-2 outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+            >
+              <span :class="['size-2.5 shrink-0 rounded-[3px]', s.color]" aria-hidden="true" />
+              <span class="shrink-0">{{ s.label }}</span>
+              <span v-if="s.note" class="min-w-0 truncate text-xs text-muted-foreground">{{ s.note }}</span>
+              <span :class="['ml-auto shrink-0 font-semibold tabular-nums', !s.count && 'text-muted-foreground']">{{ s.count }}</span>
+            </RouterLink>
           </li>
         </ul>
       </section>

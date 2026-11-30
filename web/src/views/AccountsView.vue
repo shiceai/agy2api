@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Check, FileText, Minus, Network, RefreshCw, Trash2, Plus, Power, PowerOff } from '@lucide/vue'
 import { toast, type ExternalToast } from 'vue-sonner'
-import { api, isUnauthorized, errorMessage, ApiError, type Account, type AccountList, type Proxy, type WarmupState } from '@/api/client'
+import { api, isUnauthorized, errorMessage, ApiError, type Account, type AccountList, type AccountState, type Proxy, type WarmupState } from '@/api/client'
 import { fmtAgo } from '@/lib/utils'
 import { stickyActionCell, stickyActionHead, useColumnPrefs, type ColumnDef } from '@/lib/columns'
 import { useLive } from '@/lib/live'
@@ -28,8 +28,10 @@ import AccountSheet from '@/components/accounts/AccountSheet.vue'
 import AccountProxy from '@/components/accounts/AccountProxy.vue'
 import AssignProxyDialog from '@/components/accounts/AssignProxyDialog.vue'
 import SelectionBar from '@/components/SelectionBar.vue'
+import SegmentedControl from '@/components/SegmentedControl.vue'
 
 const router = useRouter()
+const route = useRoute()
 const confirm = useConfirm()
 
 // 从 UA（antigravity/hub/<版本> (...)）里取出客户端版本号，取不到时原样显示。
@@ -78,6 +80,31 @@ const loadError = ref('')
 const busy = ref<number | null>(null)
 // 加载失败又没有数据时只显示失败提示，不显示"还没有账号"。
 const showList = computed(() => !loadError.value || accounts.value.length > 0)
+
+// 按状态筛选（和概览的号池状态一致，概览点过来时带 ?state=）：筛选写进地址，刷新后保持；勾选和批量操作只作用于筛出的账号。
+type StateFilter = 'all' | AccountState
+const stateLabels: Record<AccountState, string> = { ok: '正常', cooling: '冷却中', paused: '暂停', pending: '待处理' }
+const stateKeys = Object.keys(stateLabels) as AccountState[]
+const queryState = (v: unknown): StateFilter => (typeof v === 'string' && v in stateLabels ? (v as AccountState) : 'all')
+const stateFilter = ref<StateFilter>(queryState(route.query.state))
+// 已经在账号页时点侧边栏的"账号"（地址去掉 state）或从概览再点过来：组件不重建，跟着地址变。
+watch(
+  () => route.query.state,
+  (v) => (stateFilter.value = queryState(v)),
+)
+const visible = computed(() => (stateFilter.value === 'all' ? accounts.value : accounts.value.filter((a) => a.state === stateFilter.value)))
+// 各状态的账号数，数量为 0 的也列出，控件不会时有时无。
+const stateOptions = computed(() => [
+  { value: 'all' as StateFilter, label: `全部 ${accounts.value.length}` },
+  ...stateKeys.map((k) => ({ value: k as StateFilter, label: `${stateLabels[k]} ${accounts.value.filter((a) => a.state === k).length}` })),
+])
+function setStateFilter(v: StateFilter) {
+  stateFilter.value = v
+  router.replace({ query: { ...route.query, state: v === 'all' ? undefined : v } })
+  const ids = new Set(visible.value.map((a) => a.id))
+  selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
+}
+const emptyText = computed(() => (stateFilter.value === 'all' ? '' : `没有${stateLabels[stateFilter.value]}的账号`))
 
 const showAdd = ref(false)
 // 代理列表：添加账号、分配代理、详情改绑时选。
@@ -176,10 +203,10 @@ const selected = ref(new Set<number>())
 const allChecked = computed<boolean | 'indeterminate'>(() => {
   const n = selected.value.size
   if (!n) return false
-  return n === accounts.value.length ? true : 'indeterminate'
+  return n === visible.value.length ? true : 'indeterminate'
 })
 function checkAll(on: boolean | 'indeterminate') {
-  selected.value = on === true ? new Set(accounts.value.map((a) => a.id)) : new Set()
+  selected.value = on === true ? new Set(visible.value.map((a) => a.id)) : new Set()
 }
 function check(id: number, on: boolean | 'indeterminate') {
   const next = new Set(selected.value)
@@ -273,10 +300,12 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     <LoadError v-if="loadError" :message="loadError" />
     <PoolPauseAlert v-if="live.poolPause.value" :pause="live.poolPause.value" @resumed="live.refresh()" />
 
+    <SegmentedControl v-if="accounts.length" :model-value="stateFilter" :options="stateOptions" label="状态" @update:model-value="setStateFilter" />
+
     <!-- 内容区放不下默认列时：卡片列表。按内容区宽度（容器查询）切换，侧边栏收起展开都准；
          默认列实测约需 67rem，阈值 68rem（改默认列时重新量） -->
     <div v-if="showList" class="divide-y overflow-hidden rounded-lg border @min-[68rem]/main:hidden">
-      <div v-for="a in accounts" :key="a.id" :class="['flex items-start gap-3 p-4', selected.has(a.id) && 'bg-muted/50']">
+      <div v-for="a in visible" :key="a.id" :class="['flex items-start gap-3 p-4', selected.has(a.id) && 'bg-muted/50']">
         <Checkbox
           :model-value="selected.has(a.id)"
           :aria-label="`选择 ${a.email}`"
@@ -320,6 +349,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
         </div>
       </div>
       <p v-if="!accounts.length" class="px-4 py-10 text-center text-sm text-muted-foreground">还没有账号，点击上方"添加账号"。</p>
+      <p v-else-if="!visible.length" class="px-4 py-10 text-center text-sm text-muted-foreground">{{ emptyText }}</p>
     </div>
 
     <!-- 内容区放得下默认列时：表格。列可在"显示列"里设置，开得多放不下时横向滚动，操作列固定在最右 -->
@@ -332,7 +362,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
               <Checkbox
                 :model-value="allChecked"
                 aria-label="全选"
-                :disabled="!accounts.length"
+                :disabled="!visible.length"
                 class="data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground dark:data-[state=indeterminate]:bg-primary"
                 @update:model-value="checkAll"
               >
@@ -356,7 +386,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="a in accounts" :key="a.id" class="group" :data-state="selected.has(a.id) ? 'selected' : undefined">
+          <TableRow v-for="a in visible" :key="a.id" class="group" :data-state="selected.has(a.id) ? 'selected' : undefined">
             <TableCell class="pr-0 pl-4">
               <Checkbox :model-value="selected.has(a.id)" :aria-label="`选择 ${a.email}`" @update:model-value="(v) => check(a.id, v)" />
             </TableCell>
@@ -413,6 +443,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
           </TableRow>
           <!-- 勾选框、账号、操作三列固定，加上显示的可选列 -->
           <TableEmpty v-if="!accounts.length" :colspan="columns.visible.length + 3">还没有账号，点击右上角"添加账号"。</TableEmpty>
+          <TableEmpty v-else-if="!visible.length" :colspan="columns.visible.length + 3">{{ emptyText }}</TableEmpty>
         </TableBody>
       </Table>
     </div>

@@ -219,21 +219,71 @@ func accountUsage(stats []*store.AccountUsageStat, accounts []*store.Account, in
 	return out
 }
 
+// accountClass 是账号此刻在号池里的状态，互斥，按停用、未同步、暂停、冷却中、预热中、可用的顺序判断。
+type accountClass int
+
+const (
+	classDisabled  accountClass = iota // 停用：被封、令牌失效、手动停用
+	classUnsynced                      // 还没同步出项目
+	classPaused                        // 暂停：代理连不上或已停用，或只用绑定代理的账号时没绑代理
+	classCooling                       // 有模型在冷却（其它模型照常可用）
+	classWarming                       // 新号预热中
+	classAvailable                     // 能接请求、没有模型在冷却
+)
+
+// 账号页筛选和概览号池状态用的四类（accountView.State）：正常（可用和预热中）、冷却中、暂停、待处理（停用和未同步）。
+const (
+	stateOK      = "ok"
+	stateCooling = "cooling"
+	statePaused  = "paused"
+	statePending = "pending"
+)
+
+func (c accountClass) state() string {
+	switch c {
+	case classDisabled, classUnsynced:
+		return statePending
+	case classPaused:
+		return statePaused
+	case classCooling:
+		return stateCooling
+	default:
+		return stateOK
+	}
+}
+
+// classifyAccount 判断账号此刻的状态：snap 只用到冷却、代理暂停和预热，requireProxy 是"只用绑定代理的账号"。
+// 账号页和概览共用，两处的数字对得上。
+func classifyAccount(a *store.Account, snap accountSnapshot, requireProxy bool) accountClass {
+	_, proxyPaused := snap.paused[a.ID]
+	_, warming := snap.warmup[a.ID]
+	switch {
+	case !a.Enabled():
+		return classDisabled
+	case a.ProjectID == "":
+		return classUnsynced
+	case proxyPaused, a.ProxyDisabled, requireProxy && a.ProxyID == 0:
+		return classPaused
+	case len(snap.cooldowns[a.ID]) > 0:
+		return classCooling
+	case warming:
+		return classWarming
+	default:
+		return classAvailable
+	}
+}
+
 // poolStatus 统计号池里各状态的账号数和并发上限之和，只读内存。
 func (s *Service) poolStatus(accounts []*store.Account, inflight map[int64]int) poolView {
 	policy := s.relay.Policy()
-	cooldowns := s.relay.Cooldowns()
-	paused := s.relay.Paused()
-	warmup := s.relay.WarmupStatus()
+	snap := accountSnapshot{cooldowns: s.relay.Cooldowns(), paused: s.relay.Paused(), warmup: s.relay.WarmupStatus()}
 	v := poolView{Total: len(accounts), DefaultConcurrency: policy.Concurrency}
 	for _, n := range inflight {
 		v.InFlight += n
 	}
 	for _, a := range accounts {
-		_, proxyPaused := paused[a.ID]
-		warm, warming := warmup[a.ID]
-		switch {
-		case !a.Enabled():
+		switch classifyAccount(a, snap, policy.RequireProxy) {
+		case classDisabled:
 			v.Disabled++
 			switch a.DisabledReason {
 			case relay.ReasonTOSViolation:
@@ -242,21 +292,21 @@ func (s *Service) poolStatus(accounts []*store.Account, inflight map[int64]int) 
 				v.TokenInvalid++
 			}
 			continue
-		case a.ProjectID == "":
+		case classUnsynced:
 			v.Unsynced++
 			continue
-		case proxyPaused, a.ProxyDisabled, policy.RequireProxy && a.ProxyID == 0:
+		case classPaused:
 			v.Paused++
 			continue
-		case len(cooldowns[a.ID]) > 0:
+		case classCooling:
 			v.Cooling++
-		case warming:
+		case classWarming:
 			v.Warming++
 		default:
 			v.Available++
 		}
 		limit := s.relay.ConcurrencyLimit(a.ID)
-		if warming && warm.Limit > 0 && warm.Limit < limit {
+		if warm, ok := snap.warmup[a.ID]; ok && warm.Limit > 0 && warm.Limit < limit {
 			limit = warm.Limit
 		}
 		v.Slots += limit

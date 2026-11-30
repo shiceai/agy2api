@@ -28,6 +28,8 @@ type accountView struct {
 	UserAgent      string `json:"user_agent"` // 实际发给上游的 UA（设备画像或统一 UA）
 	Status         string `json:"status"`
 	DisabledReason string `json:"disabled_reason,omitempty"`
+	// State 是账号此刻在号池里的状态（ok、cooling、paused、pending，见 classifyAccount），账号页按它筛选，和概览的号池状态一致。
+	State string `json:"state"`
 	// MaxConcurrency 是单独设置的并发上限，0 表示跟随全局默认值（见列表接口的 default_concurrency）。
 	MaxConcurrency int `json:"max_concurrency"`
 	// InFlight 是该账号此刻进行中的生成请求数（实时并发占用），取视图时的快照；/live 接口可轮询刷新。
@@ -133,6 +135,7 @@ func (s *Service) toAccountViewWith(a *store.Account, snap accountSnapshot) acco
 		UserAgent:         s.client.UserAgentFor(a.UserAgent, a.Email),
 		Status:            a.Status,
 		DisabledReason:    a.DisabledReason,
+		State:             classifyAccount(a, snap, s.relay.Policy().RequireProxy).state(),
 		MaxConcurrency:    a.MaxConcurrency,
 		InFlight:          snap.inflight[a.ID],
 		Warmup:            warm,

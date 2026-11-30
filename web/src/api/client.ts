@@ -222,6 +222,7 @@ export interface QuotaBucket {
   remaining_fraction?: number
   reset_time?: string
 }
+export type AccountState = 'ok' | 'cooling' | 'paused' | 'pending'
 export interface Account {
   id: number
   email: string
@@ -231,6 +232,9 @@ export interface Account {
   user_agent: string
   status: string
   disabled_reason?: string
+  // state 是账号此刻在号池里的状态：ok 正常（含预热中）、cooling 有模型在冷却、paused 暂停（代理问题）、pending 待处理
+  // （停用或未同步），和概览的号池状态一致，账号页按它筛选。
+  state: AccountState
   // 单独设置的并发上限，0 表示跟随全局默认值（列表接口的 default_concurrency）。
   max_concurrency: number
   // 取视图时该账号进行中的生成请求数（实时并发占用）；要实时刷新用 /api/admin/live（见 lib/live）。

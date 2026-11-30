@@ -9,6 +9,7 @@ import type {
   QuotaSummary,
   Account,
   AccountList,
+  AccountState,
   AccountUsage,
   AccountStats,
   ApiKey,
@@ -143,7 +144,7 @@ let nextProxyId = 4
 
 // --- 账号 ---
 
-interface DemoAccount extends Omit<Account, 'proxy' | 'in_flight' | 'model_count' | 'weekly_quota_on'> {
+interface DemoAccount extends Omit<Account, 'proxy' | 'in_flight' | 'model_count' | 'weekly_quota_on' | 'state'> {
   proxy_id: number
 }
 const proSubscription = (): Subscription => ({
@@ -418,6 +419,17 @@ let lastPurge: RetentionView['last'] = { at: start - 20 * HOUR, days: 90, delete
 // --- 视图 ---
 
 const proxyById = (id: number) => proxies.find((p) => p.id === id)
+// demoClass 同服务端 classifyAccount：停用 → 未同步 → 暂停 → 冷却 → 预热 → 可用，账号页的 state 和概览的号池状态都按它算。
+type DemoClass = 'disabled' | 'unsynced' | 'paused' | 'cooling' | 'warming' | 'available'
+function demoClass(a: DemoAccount, now: number): DemoClass {
+  if (a.status !== 'enabled') return 'disabled'
+  if (!a.project_id) return 'unsynced'
+  if (a.proxy_paused_until > now || proxyById(a.proxy_id)?.status === 'disabled' || (scheduling.require_proxy && !a.proxy_id)) return 'paused'
+  if (a.cooldowns.some((c) => c.until > now)) return 'cooling'
+  return demoWarmup(a, now) ? 'warming' : 'available'
+}
+const demoStates: Record<DemoClass, AccountState> = { disabled: 'pending', unsynced: 'pending', paused: 'paused', cooling: 'cooling', warming: 'ok', available: 'ok' }
+
 function accountView(a: DemoAccount): Account {
   const p = proxyById(a.proxy_id)
   const now = Date.now()
@@ -425,6 +437,7 @@ function accountView(a: DemoAccount): Account {
   const { proxy_id: _, ...rest } = a
   return {
     ...rest, cooldowns, model_count: a.models.length, in_flight: live.in_flight[String(a.id)] ?? 0, warmup: demoWarmup(a, now),
+    state: demoStates[demoClass(a, now)],
     weekly_quota_on: a.weekly_quota === 'on' || (a.weekly_quota === '' && scheduling.weekly_quota),
     proxy: p ? { id: p.id, name: p.name, egress_ip: p.egress_ip, egress_country: p.egress_country, check_error: p.check_error, status: p.status } : null,
   }
@@ -623,24 +636,19 @@ function overview(since: number): Overview {
     slots: 0, in_flight: lv.total, default_concurrency: scheduling.concurrency,
   }
   for (const a of accounts) {
-    if (a.status !== 'enabled') {
+    const c = demoClass(a, now)
+    if (c === 'disabled') {
       pool.disabled++
       if (a.disabled_reason?.includes('TOS_VIOLATION')) pool.banned++
       if (a.disabled_reason?.includes('invalid_grant')) pool.token_invalid++
       continue
     }
-    if (!a.project_id) {
-      pool.unsynced++
+    if (c === 'unsynced' || c === 'paused') {
+      pool[c]++
       continue
     }
-    if (a.proxy_paused_until > now || proxyById(a.proxy_id)?.status === 'disabled' || (scheduling.require_proxy && !a.proxy_id)) {
-      pool.paused++
-      continue
-    }
+    pool[c]++
     const w = demoWarmup(a, now)
-    if (a.cooldowns.some((c) => c.until > now)) pool.cooling++
-    else if (w) pool.warming++
-    else pool.available++
     pool.slots += w ? w.limit : a.max_concurrency || scheduling.concurrency
   }
   const totals = summarize(usage)
