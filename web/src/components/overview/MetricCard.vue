@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch, type Component } from 'vue'
 import { useElementSize, useResizeObserver } from '@vueuse/core'
-import { ArrowDown, ArrowUp } from '@lucide/vue'
+import { TrendingDown, TrendingUp } from '@lucide/vue'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 
 // 概览的指标卡：浅色色块里的图标和名称、主数字和较昨日的涨跌胶囊，右上是最近 12 个整小时的小趋势线（只看走向，
 // 不带坐标；账号卡换成可用比例的小环形图），底部两格次级信息（见模板里的说明）。
-// 涨跌只用箭头和百分比、不着红绿：请求、Token、费用变多变少本身没有好坏。手机上卡片窄，小趋势线不显示。
+// 涨跌用描边胶囊（正文色、加粗）、趋势图标和带正负号的百分比，不着红绿：请求、Token、费用变多变少本身没有好坏，
+// 红绿在国内还有"红涨绿跌"的相反读法。手机上卡片窄，小趋势线不显示。
 export interface MetricDetail {
   label: string
   value: string
@@ -39,9 +41,10 @@ const tones: Record<MetricTone, { chip: string; line: string; dot: string; color
 }
 const detailTones = { good: 'text-emerald-700 dark:text-emerald-400', bad: 'text-destructive' }
 
+// fmtPct 带正负号（负号用 U+2212，和加号等宽）。
 function fmtPct(p: number): string {
   const v = Math.abs(p) * 100
-  return v >= 100 ? `${Math.round(v)}%` : `${v.toFixed(v >= 10 ? 0 : 1)}%`
+  return (p > 0 ? '+' : '−') + (v >= 100 ? `${Math.round(v)}%` : `${v.toFixed(v >= 10 ? 0 : 1)}%`)
 }
 
 // 小趋势线：按实际像素画（不拉伸），按最大值缩放（全为 0 时贴底），上下留边；单调三次曲线连点，平滑又不会冲出
@@ -141,14 +144,16 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
             <!-- 大号数字用比例数字，tabular-nums 只用于需要竖向对齐的地方 -->
             <span class="text-[1.75rem] leading-none font-semibold tracking-tight" :title="valueTitle">{{ value }}</span>
-            <span
+            <Badge
               v-if="delta && delta.pct !== 0"
-              class="inline-flex items-center gap-0.5 rounded-full bg-muted px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums"
+              as="span"
+              variant="outline"
+              class="font-semibold tabular-nums [&>svg]:size-3.5!"
               :title="delta.title"
             >
-              <component :is="delta.pct > 0 ? ArrowUp : ArrowDown" class="size-3" aria-hidden="true" />
+              <component :is="delta.pct > 0 ? TrendingUp : TrendingDown" aria-hidden="true" />
               <span class="sr-only">{{ delta.pct > 0 ? '较昨日多' : '较昨日少' }}</span>{{ fmtPct(delta.pct) }}
-            </span>
+            </Badge>
           </div>
         </div>
         <!-- 右上：小趋势线（渐隐面积加 1.5px 线，末尾小圆点），或小环形图 -->
