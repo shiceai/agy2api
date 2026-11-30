@@ -15,7 +15,7 @@ func (s *Service) handleCountTokens(w http.ResponseWriter, r *http.Request, mode
 	if !ok {
 		return
 	}
-	out, err := s.relay.CountTokens(r.Context(), model, geminiReq)
+	out, err := s.relay.CountTokens(r.Context(), keyScope(r.Context()), model, geminiReq)
 	if errors.Is(err, relay.ErrModelNotFound) {
 		geminiError(w, http.StatusNotFound, "NOT_FOUND", "model not found: "+model)
 		return

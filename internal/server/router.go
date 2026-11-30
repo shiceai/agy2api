@@ -68,6 +68,10 @@ func (s *Service) Router() http.Handler {
 		r.Delete("/accounts/{id}", s.adminDeleteAccount)
 		r.Put("/accounts/{id}/proxy", s.adminSetAccountProxy)
 		r.Post("/accounts/assign-proxy", s.adminAssignProxies)
+		r.Get("/account-groups", s.adminListGroups)
+		r.Post("/account-groups", s.adminCreateGroup)
+		r.Put("/account-groups/{id}", s.adminRenameGroup)
+		r.Delete("/account-groups/{id}", s.adminDeleteGroup)
 
 		r.Get("/proxies", s.adminListProxies)
 		r.Post("/proxies", s.adminAddProxies)

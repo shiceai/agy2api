@@ -286,7 +286,7 @@ func TestControlPlaneUsesAccountProxy(t *testing.T) {
 	e.up.catalogs["a"] = []string{"m1"}
 
 	// 目录为空、没有账号能解析请求的模型：先刷新目录。
-	if _, ok := e.relay.LookupModel(ctx, "m1"); !ok {
+	if _, ok := e.relay.LookupModel(ctx, nil, "m1"); !ok {
 		t.Fatal("刷新目录后应能解析 m1")
 	}
 	// 后台刷新额度和订阅。
@@ -318,7 +318,7 @@ func TestRefreshCatalogsInParallel(t *testing.T) {
 	}
 	e.up.fetchDelay = 300 * time.Millisecond
 	start := time.Now()
-	if _, ok := e.relay.LookupModel(ctx, "m1"); !ok {
+	if _, ok := e.relay.LookupModel(ctx, nil, "m1"); !ok {
 		t.Fatal("刷新目录后应能解析 m1")
 	}
 	if elapsed := time.Since(start); elapsed > 900*time.Millisecond {

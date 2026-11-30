@@ -46,8 +46,10 @@ type Account struct {
 	ProxyID       int64
 	ProxyURL      string
 	ProxyDisabled bool
-	CreatedAt     int64
-	UpdatedAt     int64
+	// GroupID 是所在的分组（见 AccountGroup），0 表示未分组。
+	GroupID   int64
+	CreatedAt int64
+	UpdatedAt int64
 }
 
 // 账号的每周额度开关（Account.WeeklyQuota），空串是跟随全局设置。
@@ -113,7 +115,7 @@ func scanAccount(enc Encryptor, row interface{ Scan(...any) error }) (*Account, 
 		&rtEnc, &a.ClientID, &csEnc, &a.Scope, &a.UserAgent, &a.Status, &a.DisabledReason,
 		&a.MaxConcurrency, &a.ModelsJSON, &a.SyncedAt, &a.CreatedAt, &a.UpdatedAt,
 		&a.ModelsRefreshedAt, &a.SubscriptionJSON, &a.SubscriptionCheckedAt, &a.WeeklyQuota, &a.QuotaSummaryJSON, &a.QuotaSummaryAt,
-		&a.ProxyID, &proxyEnc, &a.ProxyDisabled); err != nil {
+		&a.ProxyID, &proxyEnc, &a.ProxyDisabled, &a.GroupID); err != nil {
 		return nil, err
 	}
 	var err error
@@ -135,7 +137,7 @@ const accountCols = `id,email,name,project_id,user_project_id,refresh_token_enc,
 	client_secret_enc,scope,user_agent,status,disabled_reason,max_concurrency,models_json,synced_at,created_at,updated_at,
 	models_refreshed_at,subscription_json,subscription_checked_at,weekly_quota,quota_summary_json,quota_summary_at,COALESCE(proxy_id,0),
 	COALESCE((SELECT p.url_enc FROM proxies p WHERE p.id = accounts.proxy_id),''),
-	COALESCE((SELECT p.status = 'disabled' FROM proxies p WHERE p.id = accounts.proxy_id),0)`
+	COALESCE((SELECT p.status = 'disabled' FROM proxies p WHERE p.id = accounts.proxy_id),0),COALESCE(group_id,0)`
 
 // GetAccount 按 ID 读取账号。
 func (s *Store) GetAccount(ctx context.Context, enc Encryptor, id int64) (*Account, error) {

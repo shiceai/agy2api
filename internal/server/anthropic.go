@@ -146,7 +146,7 @@ func (s *Service) handleMessagesCountTokens(w http.ResponseWriter, r *http.Reque
 		modelNotAllowed(w, r, model)
 		return
 	}
-	out, err := s.relay.CountTokens(r.Context(), model, in.Body)
+	out, err := s.relay.CountTokens(r.Context(), keyScope(r.Context()), model, in.Body)
 	if errors.Is(err, relay.ErrModelNotFound) {
 		writeJSON(w, http.StatusNotFound, anthropic.ErrorBody(http.StatusNotFound, "model not found: "+in.Model))
 		return

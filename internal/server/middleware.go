@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/shiceai/agy2api/internal/logx"
+	"github.com/shiceai/agy2api/internal/pool"
 	"github.com/shiceai/agy2api/internal/store"
 )
 
@@ -93,6 +94,14 @@ func (s *Service) apiKeyAuth(next http.Handler) http.Handler {
 func apiKeyFromContext(ctx context.Context) *store.APIKey {
 	if v, ok := ctx.Value(ctxKeyAPIKey).(*store.APIKey); ok {
 		return v
+	}
+	return nil
+}
+
+// keyScope 返回请求的 Key 限定的账号分组（选号、列模型只用这些分组的账号），不限时为空。
+func keyScope(ctx context.Context) pool.Scope {
+	if k := apiKeyFromContext(ctx); k != nil {
+		return k.GroupIDs
 	}
 	return nil
 }

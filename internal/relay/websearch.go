@@ -4,19 +4,20 @@ import (
 	"context"
 
 	"github.com/shiceai/agy2api/internal/antigravity"
+	"github.com/shiceai/agy2api/internal/pool"
 )
 
 // 联网搜索（见 Request.WebSearchQuery）：入站协议识别出单独的搜索请求后，用 antigravity.WebSearchRequest 构造请求体
 // 交给 Generate；选号、换号、冷却、用量记录都和普通请求一样，模型是目录里的搜索模型。
 
-// WebSearchModel 返回号池目录里的搜索模型（ModelInfo.WebSearch，有多个时取 ID 最小的）。目录里还没有时
+// WebSearchModel 返回 scope 里账号目录中的搜索模型（ModelInfo.WebSearch，有多个时取 ID 最小的）。目录里还没有时
 // （升级前存下、还没刷新的目录）先刷新目录（限频）再找一次。
-func (r *Relay) WebSearchModel(ctx context.Context) (string, bool) {
-	if m, ok := webSearchModel(r.pool.Models()); ok {
+func (r *Relay) WebSearchModel(ctx context.Context, scope pool.Scope) (string, bool) {
+	if m, ok := webSearchModel(r.pool.Models(scope)); ok {
 		return m, true
 	}
 	if r.refreshCatalogs(ctx, "", "目录里没有搜索模型") {
-		return webSearchModel(r.pool.Models())
+		return webSearchModel(r.pool.Models(scope))
 	}
 	return "", false
 }

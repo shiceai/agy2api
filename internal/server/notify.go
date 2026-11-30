@@ -324,14 +324,21 @@ func (s *Service) relayEventMessage(ctx context.Context, e relay.Event) (notify.
 		if e.RetryAt.IsZero() {
 			recovery.Value = "不确定，账号可能都已停用"
 		}
+		// Key 限定了分组时，没号的只是这些分组：写明分组，按模型和分组分别限频。
+		groups, impact := "", "这个模型的请求返回 429 或 503"
+		if len(e.Groups) > 0 {
+			groups = s.notifyGroups(ctx, e.Groups)
+			impact = "限定这些分组的 API Key 请求这个模型时返回 429 或 503"
+		}
 		return notify.Message{
 			Event: notify.EventNoAccount, Title: "没有可用账号", At: e.At,
 			Fields: []notify.Field{
 				{Label: "模型", Value: e.Model},
+				{Label: "分组", Value: groups},
 				recovery,
-				{Label: "影响", Value: "这个模型的请求返回 429 或 503"},
+				{Label: "影响", Value: impact},
 			},
-			Key: key(e.Type, e.Model), Throttle: noAccountThrottle,
+			Key: key(e.Type, fmt.Sprint(e.Model, e.Groups)), Throttle: noAccountThrottle,
 		}, true
 	case relay.EventPoolPaused:
 		account, _ := s.notifyAccount(ctx, e.AccountID)
@@ -374,6 +381,22 @@ func (s *Service) notifyAccount(ctx context.Context, id int64) (account, egress 
 		}
 	}
 	return account, egress
+}
+
+// notifyGroups 返回通知里分组的写法（名称用顿号隔开）；读不到的分组写 ID。
+func (s *Service) notifyGroups(ctx context.Context, ids []int64) string {
+	groups, _ := s.store.ListAccountGroups(ctx)
+	names := make([]string, 0, len(ids))
+	for _, id := range ids {
+		name := fmt.Sprintf("#%d", id)
+		for _, g := range groups {
+			if g.ID == id {
+				name = g.Name
+			}
+		}
+		names = append(names, name)
+	}
+	return strings.Join(names, "、")
 }
 
 // notifyProxyFailed 在后台测试发现原来正常的代理测试失败时通知。

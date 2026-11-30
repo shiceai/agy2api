@@ -147,37 +147,37 @@ func (r *Relay) InvalidateToken(accountID int64) {
 	r.tokens.Invalidate(accountID)
 }
 
-// Models 返回启用账号模型目录的并集。
-func (r *Relay) Models() []antigravity.ModelInfo {
-	return r.pool.Models()
+// Models 返回 scope 里启用账号模型目录的并集（scope 为空时是整个号池）。
+func (r *Relay) Models(scope pool.Scope) []antigravity.ModelInfo {
+	return r.pool.Models(scope)
 }
 
 // KnownModel 报告号池目录里有没有这个模型（精确 ID 或家族名），只查内存、不刷新目录。模型别名解析用它
 // 判断客户端的模型名要不要映射。
 func (r *Relay) KnownModel(requested string) bool {
-	_, ok := r.pool.Lookup(requested, r.config().configuredTier(requested))
+	_, ok := r.pool.Lookup(nil, requested, r.config().configuredTier(requested))
 	return ok
 }
 
-// LookupModel 解析请求的模型名（支持家族名，按该家族的配置档位选档），返回解析后的模型信息。
-// 解析不出时先刷新模型目录（限频）再试一次。
-func (r *Relay) LookupModel(ctx context.Context, requested string) (antigravity.ModelInfo, bool) {
+// LookupModel 在 scope 里的账号目录中解析请求的模型名（支持家族名，按该家族的配置档位选档），返回解析后的
+// 模型信息。解析不出时先刷新模型目录（限频）再试一次。
+func (r *Relay) LookupModel(ctx context.Context, scope pool.Scope, requested string) (antigravity.ModelInfo, bool) {
 	tier := r.config().configuredTier(requested)
-	if m, ok := r.pool.Lookup(requested, tier); ok {
+	if m, ok := r.pool.Lookup(scope, requested, tier); ok {
 		return m, true
 	}
 	if r.refreshCatalogs(ctx, requested, "没有账号支持该模型") {
-		return r.pool.Lookup(requested, tier)
+		return r.pool.Lookup(scope, requested, tier)
 	}
 	return antigravity.ModelInfo{}, false
 }
 
-// acquire 选号并占用并发名额，并发都满时最多等 wait。没有账号能解析该模型，或选中的模型在目录里缺枚举名
+// acquire 在 scope 里选号并占用并发名额，并发都满时最多等 wait。没有账号能解析该模型，或选中的模型在目录里缺枚举名
 // （升级前存下的旧目录）时，先刷新模型目录（限频）再选一次。refreshed 记录本次请求是否已经尝试过刷新，
 // 避免换号重试时重复刷新。tried 是本次请求已经试过的账号，prefer 是会话粘性优先的账号（0 表示没有），
 // waitPrefer 为 true（严格粘性）时它只是并发已满就先等它的名额。
-func (r *Relay) acquire(ctx context.Context, requested, tier string, tried map[int64]bool, prefer int64, waitPrefer bool, refreshed *bool, wait time.Duration) (*pool.Lease, error) {
-	lease, err := r.pool.Acquire(ctx, requested, tier, tried, prefer, waitPrefer, wait)
+func (r *Relay) acquire(ctx context.Context, scope pool.Scope, requested, tier string, tried map[int64]bool, prefer int64, waitPrefer bool, refreshed *bool, wait time.Duration) (*pool.Lease, error) {
+	lease, err := r.pool.Acquire(ctx, scope, requested, tier, tried, prefer, waitPrefer, wait)
 	reason := ""
 	switch {
 	case errors.Is(err, ErrModelNotFound):
@@ -191,7 +191,7 @@ func (r *Relay) acquire(ctx context.Context, requested, tier string, tried map[i
 			if lease != nil {
 				lease.Release()
 			}
-			lease, err = r.pool.Acquire(ctx, requested, tier, tried, prefer, waitPrefer, wait)
+			lease, err = r.pool.Acquire(ctx, scope, requested, tier, tried, prefer, waitPrefer, wait)
 		}
 	}
 	return lease, err
@@ -267,7 +267,7 @@ func (r *Relay) refreshAccountCatalog(ctx context.Context, a *pool.Account) bool
 
 // Families 返回启用账号目录里的分档家族及其可用档位。
 func (r *Relay) Families() map[string][]string {
-	models := r.pool.Models()
+	models := r.pool.Models(nil)
 	ids := make([]string, len(models))
 	for i, m := range models {
 		ids[i] = m.ID
@@ -366,6 +366,8 @@ type Request struct {
 	Body     map[string]any
 	Stream   bool
 	APIKeyID int64
+	// Groups 是 API Key 限定的账号分组：只在这些分组的账号里选号，空表示不限（见 pool.Scope）。
+	Groups []int64
 	// ClientIP、UserAgent 是调用方的 IP 和 User-Agent，记进用量。
 	ClientIP  string
 	UserAgent string
@@ -445,9 +447,10 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 		return nil, err
 	}
 	cfg := r.config() // 整个请求（含换号重试）用同一份配置
+	scope := pool.Scope(req.Groups)
 	if req.WebSearchQuery != "" {
 		// 联网搜索：请求是网关自己构造的，不做下面这些针对客户端内容的处理。
-		model, ok := r.WebSearchModel(ctx)
+		model, ok := r.WebSearchModel(ctx, scope)
 		if !ok {
 			e := errNoWebSearchModel()
 			slog.WarnContext(ctx, "号池目录里没有搜索模型", "model", req.Model)
@@ -517,13 +520,13 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 			delayNext = 0
 		}
 		attemptStart := time.Now()
-		lease, err := r.acquire(ctx, req.Model, tier, tried, prefer, p.Sticky == StickyStrict, &refreshed, p.SlotWait)
+		lease, err := r.acquire(ctx, scope, req.Model, tier, tried, prefer, p.Sticky == StickyStrict, &refreshed, p.SlotWait)
 		// 选不到账号、而最早恢复的账号很快就能用：等到那时再选一轮，试过的账号也重新参与。
 		for err != nil && waitCooldown(ctx, err, readyAt, &waitLeft, tr, req.Model) {
 			clear(tried)
 			readyAt = time.Time{}
 			attemptStart = time.Now()
-			lease, err = r.acquire(ctx, req.Model, tier, tried, prefer, p.Sticky == StickyStrict, &refreshed, p.SlotWait)
+			lease, err = r.acquire(ctx, scope, req.Model, tier, tried, prefer, p.Sticky == StickyStrict, &refreshed, p.SlotWait)
 		}
 		acquireDur := time.Since(attemptStart)
 		if err != nil {
@@ -535,12 +538,12 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 				return canceled()
 			}
 			slog.WarnContext(ctx, "没有可用账号", "model", req.Model, "try", try, "err", err)
-			r.noteNoAccount(req.Model, err, readyAt)
+			r.noteNoAccount(req.Model, req.Groups, err, readyAt)
 			return fail(exhaustedError(err, last, minCooldown))
 		}
 		tried[lease.Account.ID] = true
 		if stickyKey != "" {
-			tr.affinity = r.affinityDetail(prefer, lease, stickySource, req.Model, tier)
+			tr.affinity = r.affinityDetail(scope, prefer, lease, stickySource, req.Model, tier)
 		}
 		log := slog.With("account_id", lease.Account.ID, "model", req.Model, "resolved_model", lease.Model, "stream", req.Stream, "try", try)
 		log.DebugContext(ctx, "选号", "affinity", lease.Affinity)
@@ -839,8 +842,8 @@ func (r *Relay) disableAccount(ctx context.Context, id int64, reason, link strin
 
 // noteNoAccount 在选不到账号时发出没号可用的事件：支持该模型的账号都在冷却、暂停或已停用（只是并发满、
 // 等不到名额的不算，那是容量问题）。readyAt 是这次请求试过的账号冷却最早结束的时间（号池给的恢复时间不含它们），
-// 和号池的取较早的作为最早恢复时间。
-func (r *Relay) noteNoAccount(model string, err error, readyAt time.Time) {
+// 和号池的取较早的作为最早恢复时间。groups 是请求的 Key 限定的分组（不限时为空），告警里说明是哪些分组没号。
+func (r *Relay) noteNoAccount(model string, groups []int64, err error, readyAt time.Time) {
 	retryAt := readyAt
 	var ue *pool.UnavailableError
 	if errors.As(err, &ue) {
@@ -851,7 +854,7 @@ func (r *Relay) noteNoAccount(model string, err error, readyAt time.Time) {
 			retryAt = ue.RetryAt
 		}
 	}
-	r.emit(Event{Type: EventNoAccount, Model: model, RetryAt: retryAt})
+	r.emit(Event{Type: EventNoAccount, Model: model, RetryAt: retryAt, Groups: groups})
 }
 
 // transportFailure 处理没拿到上游响应的失败，返回尝试记录里的分类：代理连不上时暂停这个账号一会儿
@@ -903,15 +906,15 @@ func (r *Relay) callAccount(ctx context.Context, cfg *runtimeConfig, lease *pool
 	return resp, payload, tokenDur, nil
 }
 
-// CountTokens 选一个账号调用上游 countTokens，返回标准 Gemini JSON。不等并发名额。
+// CountTokens 在 scope 里选一个账号调用上游 countTokens，返回标准 Gemini JSON。不等并发名额。
 // 没有账号支持该模型时返回 ErrModelNotFound；其它 error 调用方可回退到本地估算。
-func (r *Relay) CountTokens(ctx context.Context, requested string, body map[string]any) ([]byte, error) {
+func (r *Relay) CountTokens(ctx context.Context, scope pool.Scope, requested string, body map[string]any) ([]byte, error) {
 	if e := r.pausedError(); e != nil {
 		return nil, e
 	}
 	cfg := r.config()
 	refreshed := false
-	lease, err := r.acquire(ctx, requested, cfg.tier(requested, body), nil, 0, false, &refreshed, 0)
+	lease, err := r.acquire(ctx, scope, requested, cfg.tier(requested, body), nil, 0, false, &refreshed, 0)
 	if err != nil {
 		return nil, err
 	}

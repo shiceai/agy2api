@@ -61,7 +61,7 @@ func (f *fixture) reload() {
 // pick 选一次号并立即归还名额，返回账号 ID 和解析出的模型。
 func (f *fixture) pick(model, tier string) (int64, string, error) {
 	f.t.Helper()
-	lease, err := f.pool.Select(model, tier, nil, 0)
+	lease, err := f.pool.Select(nil, model, tier, nil, 0)
 	if err != nil {
 		return 0, "", err
 	}

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -290,6 +291,15 @@ func (p *Pool) LoadCooldowns(ctx context.Context) error {
 	return nil
 }
 
+// Scope 是选号范围：只用分组（store.Account.GroupID）在其中的账号，来自 API Key 限定的分组；为空表示不限，
+// 全部账号都能用。未分组的账号只在不限时能用。
+type Scope []int64
+
+// Allows 报告账号在不在范围里。
+func (s Scope) Allows(a *store.Account) bool {
+	return len(s) == 0 || slices.Contains(s, a.GroupID)
+}
+
 // candidate 是选号时一个能用的账号和它解析出的模型。
 type candidate struct {
 	account *Account
@@ -373,11 +383,11 @@ const (
 	AffinityLowQuota    = "low_quota"   // 这个模型剩余额度低于避让阈值，而别的账号充足
 )
 
-// Select 为请求的模型选一个可用账号，占用它的一个并发名额；不等待。
+// Select 为请求的模型在 scope 里选一个可用账号，占用它的一个并发名额；不等待。
 // tier 用于家族名选档；exclude 是本次请求已经试过的账号，不再选；prefer 是优先的账号（会话粘性，0 表示没有）。
 // 冷却按解析后的模型判断。
-func (p *Pool) Select(requested, tier string, exclude map[int64]bool, prefer int64) (*Lease, error) {
-	lease, _, err := p.pick(requested, tier, exclude, prefer, false)
+func (p *Pool) Select(scope Scope, requested, tier string, exclude map[int64]bool, prefer int64) (*Lease, error) {
+	lease, _, err := p.pick(scope, requested, tier, exclude, prefer, false)
 	return lease, err
 }
 
@@ -387,10 +397,10 @@ const minRetryWake = 10 * time.Millisecond
 // Acquire 同 Select，但支持该模型的账号有因为并发已满或预热节奏未到而不可用的，就等名额释放或节奏放行，最多 wait。
 // waitPrefer 为 true 时（严格粘性）优先账号只是并发已满或节奏未到，就先等它，不借别的账号；等到 wait 用完还没空位，
 // 再按 Select 借别的账号。等不到时返回最后一次的 *UnavailableError；ctx 取消时返回 ctx.Err()。
-func (p *Pool) Acquire(ctx context.Context, requested, tier string, exclude map[int64]bool, prefer int64, waitPrefer bool, wait time.Duration) (*Lease, error) {
+func (p *Pool) Acquire(ctx context.Context, scope Scope, requested, tier string, exclude map[int64]bool, prefer int64, waitPrefer bool, wait time.Duration) (*Lease, error) {
 	deadline := time.Now().Add(wait)
 	for {
-		lease, freed, err := p.pick(requested, tier, exclude, prefer, waitPrefer)
+		lease, freed, err := p.pick(scope, requested, tier, exclude, prefer, waitPrefer)
 		var ue *UnavailableError
 		if err == nil || !errors.As(err, &ue) || !ue.Busy {
 			return lease, err
@@ -426,13 +436,17 @@ func (p *Pool) Acquire(ctx context.Context, requested, tier string, exclude map[
 // pick 选号并占用名额。prefer 不为 0 时它能接就选它（会话粘性），不能接时按轮询选别的，Lease.Affinity 记下原因；
 // waitPrefer 为 true 且它只是并发已满（额度也不低）时不选别的，返回 preferBusy 的 *UnavailableError 让调用方等它。
 // 返回的 freed 是选号时刻的释放通道，并发已满时可等它，不会漏掉中间的释放。
-func (p *Pool) pick(requested, tier string, exclude map[int64]bool, prefer int64, waitPrefer bool) (*Lease, <-chan struct{}, error) {
+// scope 外的账号当作不在号池里：范围里一个可调度的账号都没有时返回 ErrNoAccount。
+func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool, prefer int64, waitPrefer bool) (*Lease, <-chan struct{}, error) {
 	// 解析模型不需要锁。
 	accounts := p.snapshot()
 	supported := make([]candidate, 0, len(accounts))
 	schedulable := 0
 	requireProxy := p.requireProxy.Load()
 	for _, a := range accounts {
+		if !scope.Allows(a.Account) {
+			continue // 不在 Key 限定的分组里
+		}
 		if a.ProjectID == "" {
 			continue // 未同步出项目，不可调度
 		}
@@ -585,8 +599,8 @@ const HoldWindow = 5 * time.Minute
 
 // Recoverable 报告账号能否在 within 内重新接这个模型的请求：还在号池里、能调度、目录里有这个模型，冷却和代理暂停
 // 在 within 内结束，每周额度没用完，额度不低于避让阈值。并发已满不影响（名额很快会释放）。会话粘性换号后据此
-// 决定临时借号（保留原绑定）还是改绑。
-func (p *Pool) Recoverable(accountID int64, requested, tier string, within time.Duration) bool {
+// 决定临时借号（保留原绑定）还是改绑。不在 scope 里的账号（改了分组）不能再用，返回 false。
+func (p *Pool) Recoverable(scope Scope, accountID int64, requested, tier string, within time.Duration) bool {
 	var a *Account
 	for _, x := range p.snapshot() {
 		if x.ID == accountID {
@@ -594,7 +608,7 @@ func (p *Pool) Recoverable(accountID int64, requested, tier string, within time.
 			break
 		}
 	}
-	if a == nil || a.ProjectID == "" || a.ProxyDisabled || (p.requireProxy.Load() && a.ProxyURL == "") {
+	if a == nil || !scope.Allows(a.Account) || a.ProjectID == "" || a.ProxyDisabled || (p.requireProxy.Load() && a.ProxyURL == "") {
 		return false
 	}
 	model, ok := a.resolve(requested, tier)
@@ -646,10 +660,10 @@ func (p *Pool) InFlightAll() map[int64]int {
 	return maps.Clone(p.inflight)
 }
 
-// Lookup 在启用账号的目录里解析请求的模型，返回第一个解析成功的模型信息（ID 是解析后的）。
-func (p *Pool) Lookup(requested, tier string) (antigravity.ModelInfo, bool) {
+// Lookup 在 scope 里启用账号的目录里解析请求的模型，返回第一个解析成功的模型信息（ID 是解析后的）。
+func (p *Pool) Lookup(scope Scope, requested, tier string) (antigravity.ModelInfo, bool) {
 	for _, a := range p.snapshot() {
-		if !a.known {
+		if !a.known || !scope.Allows(a.Account) {
 			continue
 		}
 		if id, ok := antigravity.ResolveModel(a.hasModel, requested, tier); ok {
@@ -659,11 +673,14 @@ func (p *Pool) Lookup(requested, tier string) (antigravity.ModelInfo, bool) {
 	return antigravity.ModelInfo{}, false
 }
 
-// Models 返回启用账号模型目录的并集，按 ID 排序。同一个模型取第一个账号的条目，对外列出的标记取并集：
+// Models 返回 scope 里启用账号模型目录的并集，按 ID 排序。同一个模型取第一个账号的条目，对外列出的标记取并集：
 // 任一账号的目录列出它就列出（各账号的目录可能新旧不一，见 antigravity.PublicModels）。
-func (p *Pool) Models() []antigravity.ModelInfo {
+func (p *Pool) Models(scope Scope) []antigravity.ModelInfo {
 	seen := map[string]antigravity.ModelInfo{}
 	for _, a := range p.snapshot() {
+		if !scope.Allows(a.Account) {
+			continue
+		}
 		for id, m := range a.models {
 			old, ok := seen[id]
 			if !ok {

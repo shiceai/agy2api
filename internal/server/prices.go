@@ -41,7 +41,7 @@ func (s *Service) pricesView(ctx context.Context) (*pricesView, error) {
 	}
 	book := s.prices.Book()
 	rows := map[string]*priceRow{}
-	for _, m := range s.relay.Models() {
+	for _, m := range s.relay.Models(nil) {
 		family := pricing.Family(m.ID)
 		row := rows[family]
 		if row == nil {

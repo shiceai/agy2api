@@ -1216,7 +1216,7 @@ func TestConfiguredTierPerFamily(t *testing.T) {
 			t.Fatalf("%s %v：上游模型应为 %s，实际 %v", tc.model, tc.body, tc.want, got)
 		}
 	}
-	if m, ok := e.relay.LookupModel(context.Background(), "gemini-3.8-flash"); !ok || m.ID != "gemini-3.8-flash-high" {
+	if m, ok := e.relay.LookupModel(context.Background(), nil, "gemini-3.8-flash"); !ok || m.ID != "gemini-3.8-flash-high" {
 		t.Fatalf("查模型也应按家族设置解析，实际 %+v %v", m, ok)
 	}
 	families := e.relay.Families()
@@ -1247,7 +1247,7 @@ func TestUnknownModelRefreshesCatalog(t *testing.T) {
 	if _, _, _, err := e.generate("gemini-10-pro", false); !errors.Is(err, ErrModelNotFound) {
 		t.Fatalf("应返回 ErrModelNotFound，实际 %v", err)
 	}
-	if _, ok := e.relay.LookupModel(context.Background(), "gemini-10-pro"); ok {
+	if _, ok := e.relay.LookupModel(context.Background(), nil, "gemini-10-pro"); ok {
 		t.Fatal("不存在的模型不应解析成功")
 	}
 	e.up.mu.Lock()
@@ -1262,7 +1262,7 @@ func TestUnknownModelRefreshesCatalog(t *testing.T) {
 	e.relay.lastCatalogRefresh = time.Now().Add(-catalogRefreshInterval)
 	e.relay.catalogMu.Unlock()
 	e.up.catalogs["a"] = append(e.up.catalogs["a"], "gemini-10-pro")
-	if m, ok := e.relay.LookupModel(context.Background(), "gemini-10-pro"); !ok || m.ID != "gemini-10-pro" {
+	if m, ok := e.relay.LookupModel(context.Background(), nil, "gemini-10-pro"); !ok || m.ID != "gemini-10-pro" {
 		t.Fatalf("间隔过后查模型应触发刷新并找到新模型，实际 %+v %v", m, ok)
 	}
 }

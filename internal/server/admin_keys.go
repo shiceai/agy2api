@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,9 +86,11 @@ type apiKeyRequest struct {
 	TokenLimit    int64    `json:"token_limit"`
 	TokenPeriod   string   `json:"token_period"`
 	AllowedModels []string `json:"allowed_models"`
+	GroupIDs      []int64  `json:"group_ids"`
 }
 
-// settings 校验并规范化名称和限制：没设上限时清掉周期；模型名去空白、去重（不分大小写）。
+// settings 校验并规范化名称和限制：没设上限时清掉周期；模型名去空白、去重（不分大小写）；分组去重、排序
+// （分组是否存在由调用方查库确认，见 checkGroups）。
 func (req apiKeyRequest) settings() (store.APIKeySettings, error) {
 	out := store.APIKeySettings{Name: strings.TrimSpace(req.Name), ExpiresAt: req.ExpiresAt, TokenLimit: req.TokenLimit}
 	if utf8.RuneCountInString(out.Name) > keyNameMax {
@@ -123,6 +126,16 @@ func (req apiKeyRequest) settings() (store.APIKeySettings, error) {
 	if len(out.AllowedModels) > keyModelsMax {
 		return out, fmt.Errorf("允许的模型最多 %d 个", keyModelsMax)
 	}
+	out.GroupIDs = []int64{}
+	for _, g := range req.GroupIDs {
+		if g <= 0 {
+			return out, errGroupNotFound
+		}
+		if !slices.Contains(out.GroupIDs, g) {
+			out.GroupIDs = append(out.GroupIDs, g)
+		}
+	}
+	slices.Sort(out.GroupIDs)
 	return out, nil
 }
 
@@ -132,6 +145,9 @@ func (s *Service) adminCreateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings, err := req.settings()
+	if err == nil {
+		err = s.checkGroups(r.Context(), settings.GroupIDs)
+	}
 	if err != nil {
 		adminError(w, http.StatusBadRequest, err.Error())
 		return
@@ -163,6 +179,9 @@ func (s *Service) adminUpdateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings, err := req.settings()
+	if err == nil {
+		err = s.checkGroups(r.Context(), settings.GroupIDs)
+	}
 	if err != nil {
 		adminError(w, http.StatusBadRequest, err.Error())
 		return
@@ -176,7 +195,8 @@ func (s *Service) adminUpdateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.InfoContext(r.Context(), "已修改 API Key", "key_id", id, "name", settings.Name, "expires_at", settings.ExpiresAt,
-		"token_limit", settings.TokenLimit, "token_period", settings.TokenPeriod, "allowed_models", settings.AllowedModels)
+		"token_limit", settings.TokenLimit, "token_period", settings.TokenPeriod, "allowed_models", settings.AllowedModels,
+		"group_ids", settings.GroupIDs)
 	s.reloadKeys(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -208,7 +228,7 @@ func (s *Service) adminKeyStats(w http.ResponseWriter, r *http.Request) {
 // adminModelNames 返回号池里能请求的模型名（Key 的允许模型联想用）：各账号目录里的模型 ID 和家族名，排好序。
 func (s *Service) adminModelNames(w http.ResponseWriter, _ *http.Request) {
 	models := []string{}
-	for _, m := range s.relay.Models() {
+	for _, m := range s.relay.Models(nil) {
 		models = append(models, m.ID)
 	}
 	families := []string{}

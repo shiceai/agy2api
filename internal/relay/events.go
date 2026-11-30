@@ -19,6 +19,7 @@ type Event struct {
 	Model     string    // 涉及的模型（客户端请求的名字）
 	Link      string    // 上游给的处理链接：申诉地址或验证地址
 	RetryAt   time.Time // EventNoAccount：最早有账号恢复的时间，不知道时为零值
+	Groups    []int64   // EventNoAccount：请求的 Key 限定的分组，不限时为空
 	Until     time.Time // EventPoolPaused：暂停到什么时候
 	Manual    bool      // EventPoolResumed：是否管理端手动恢复
 	At        time.Time

@@ -190,7 +190,7 @@ func (s *Service) adminTestModelAlias(w http.ResponseWriter, r *http.Request) {
 	}
 	res := resolveModelAlias(req.Model, s.aliases.list(), s.relay.KnownModel)
 	out := map[string]any{"model": req.Model, "target": res.Target, "rule": res.Rule}
-	if m, ok := s.relay.LookupModel(r.Context(), res.Target); ok {
+	if m, ok := s.relay.LookupModel(r.Context(), nil, res.Target); ok {
 		out["resolved"] = m.ID
 	}
 	writeJSON(w, http.StatusOK, out)

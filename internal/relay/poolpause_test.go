@@ -77,7 +77,7 @@ func TestBanPausesPool(t *testing.T) {
 	if re.Status != http.StatusServiceUnavailable || !strings.Contains(re.Message, "paused") || re.RetryAfter < 59*time.Minute || re.RetryAfter > time.Hour+time.Second {
 		t.Fatalf("暂停中应返回 503 和到暂停结束的 Retry-After：%+v", re)
 	}
-	if _, err := e.relay.CountTokens(context.Background(), "gemini-2.5-flash", map[string]any{}); relayError(t, err).Status != http.StatusServiceUnavailable {
+	if _, err := e.relay.CountTokens(context.Background(), nil, "gemini-2.5-flash", map[string]any{}); relayError(t, err).Status != http.StatusServiceUnavailable {
 		t.Fatalf("暂停中计数请求也应拒绝：%v", err)
 	}
 	if _, n := e.up.calls("b"); n != 0 {

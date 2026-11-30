@@ -122,8 +122,9 @@ func affinityKey(req Request) (key, source string) {
 }
 
 // affinityDetail 是用量详情里的会话粘性：prefer 是绑定的账号（0 表示新对话），lease 是这次选中的账号，
-// source 是认对话的依据。换了账号时按绑定的账号能否在 pool.HoldWindow 内恢复，分成临时借号和改绑。
-func (r *Relay) affinityDetail(prefer int64, lease *pool.Lease, source, model, tier string) *store.UsageAffinity {
+// source 是认对话的依据。换了账号时按绑定的账号能否在 pool.HoldWindow 内恢复，分成临时借号和改绑；
+// 绑定的账号已不在 scope 里（改了分组）算改绑。
+func (r *Relay) affinityDetail(scope pool.Scope, prefer int64, lease *pool.Lease, source, model, tier string) *store.UsageAffinity {
 	switch {
 	case prefer == 0:
 		return &store.UsageAffinity{Result: AffinityNew, Source: source}
@@ -131,7 +132,7 @@ func (r *Relay) affinityDetail(prefer int64, lease *pool.Lease, source, model, t
 		return &store.UsageAffinity{Result: AffinityHit, Source: source}
 	}
 	result := AffinitySwitched
-	if r.pool.Recoverable(prefer, model, tier, pool.HoldWindow) {
+	if r.pool.Recoverable(scope, prefer, model, tier, pool.HoldWindow) {
 		result = AffinityDiverted
 	}
 	d := &store.UsageAffinity{Result: result, Reason: lease.Affinity, FromAccountID: prefer, Source: source}

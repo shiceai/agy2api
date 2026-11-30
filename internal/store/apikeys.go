@@ -37,6 +37,8 @@ type APIKeySettings struct {
 	TokenPeriod string `json:"token_period"`
 	// AllowedModels 是允许请求的模型名，支持 * 通配，空表示不限制。
 	AllowedModels []string `json:"allowed_models"`
+	// GroupIDs 是限定使用的账号分组（见 AccountGroup），按 ID 升序；空表示不限，用全部账号。
+	GroupIDs []int64 `json:"group_ids"`
 }
 
 // HashAPIKey 返回密钥的 SHA-256 十六进制摘要，用于入库与比对。
@@ -82,7 +84,15 @@ func (s *Store) CreateAPIKey(ctx context.Context, settings APIKeySettings) (stri
 		CreatedAt:      nowMs(),
 		APIKeySettings: settings,
 	}
-	res, err := s.execCtx(ctx,
+	if k.GroupIDs == nil {
+		k.GroupIDs = []int64{} // 和读出来的一致，JSON 里是 []
+	}
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO api_keys (name,key_hash,prefix,status,created_at,last_used_at,expires_at,token_limit,token_period,allowed_models)
 		 VALUES (?,?,?,?,?,0,?,?,?,?)`,
 		k.Name, HashAPIKey(plain), k.Prefix, k.Status, k.CreatedAt,
@@ -93,12 +103,23 @@ func (s *Store) CreateAPIKey(ctx context.Context, settings APIKeySettings) (stri
 	if k.ID, err = res.LastInsertId(); err != nil {
 		return "", nil, err
 	}
+	if err := setKeyGroups(ctx, tx, k.ID, k.GroupIDs); err != nil {
+		return "", nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", nil, err
+	}
 	return plain, k, nil
 }
 
 // UpdateAPIKey 修改 Key 的名称和限制。
 func (s *Store) UpdateAPIKey(ctx context.Context, id int64, settings APIKeySettings) error {
-	res, err := s.execCtx(ctx,
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
 		`UPDATE api_keys SET name=?,expires_at=?,token_limit=?,token_period=?,allowed_models=? WHERE id=?`,
 		settings.Name, settings.ExpiresAt, settings.TokenLimit, settings.TokenPeriod, marshalModels(settings.AllowedModels), id)
 	if err != nil {
@@ -107,20 +128,42 @@ func (s *Store) UpdateAPIKey(ctx context.Context, id int64, settings APIKeySetti
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM api_key_groups WHERE api_key_id=?`, id); err != nil {
+		return err
+	}
+	if err := setKeyGroups(ctx, tx, id, settings.GroupIDs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setKeyGroups 写入 Key 限定的分组。分组不存在时外键约束让语句失败，调用方应先确认分组存在。
+func setKeyGroups(ctx context.Context, tx *sql.Tx, keyID int64, groups []int64) error {
+	for _, g := range groups {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO api_key_groups (api_key_id,group_id) VALUES (?,?) ON CONFLICT DO NOTHING`,
+			keyID, g); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
-const apiKeyCols = `id,name,prefix,status,created_at,last_used_at,expires_at,token_limit,token_period,allowed_models`
+const apiKeyCols = `id,name,prefix,status,created_at,last_used_at,expires_at,token_limit,token_period,allowed_models,
+	(SELECT json_group_array(group_id) FROM (SELECT group_id FROM api_key_groups g WHERE g.api_key_id = api_keys.id ORDER BY group_id))`
 
 func scanAPIKey(row interface{ Scan(...any) error }, extra ...any) (*APIKey, error) {
 	var k APIKey
-	var models string
+	var models, groups string
 	dest := append([]any{&k.ID, &k.Name, &k.Prefix, &k.Status, &k.CreatedAt, &k.LastUsedAt,
-		&k.ExpiresAt, &k.TokenLimit, &k.TokenPeriod, &models}, extra...)
+		&k.ExpiresAt, &k.TokenLimit, &k.TokenPeriod, &models, &groups}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
 	k.AllowedModels = unmarshalModels(models)
+	k.GroupIDs = []int64{}
+	if err := json.Unmarshal([]byte(groups), &k.GroupIDs); err != nil {
+		return nil, err
+	}
 	return &k, nil
 }
 

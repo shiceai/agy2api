@@ -15,11 +15,11 @@ func TestWarmupConcurrencyRamp(t *testing.T) {
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 1, Successes: 4, Age: time.Hour})
 
 	// 新号（号龄≈0、成功 0）：并发上限压到 1。
-	l1, err := f.pool.Select("gemini-2.5-flash", "medium", nil, 0)
+	l1, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 	if err != nil {
 		t.Fatalf("第一个请求应有名额：%v", err)
 	}
-	_, err = f.pool.Select("gemini-2.5-flash", "medium", nil, 0)
+	_, err = f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 	var ue *UnavailableError
 	if !errors.As(err, &ue) || !ue.Busy {
 		t.Fatalf("预热期并发上限为 1，第二个应 Busy，实际 %v", err)
@@ -32,7 +32,7 @@ func TestWarmupConcurrencyRamp(t *testing.T) {
 	}
 	var held []*Lease
 	for range 5 {
-		l, err := f.pool.Select("gemini-2.5-flash", "medium", nil, 0)
+		l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 		if err != nil {
 			t.Fatalf("预热完成后应放开到 5 个名额：%v", err)
 		}
@@ -55,12 +55,12 @@ func TestWarmupPacing(t *testing.T) {
 	// 两个进度维度都关 → 进度满 → 间隔恒为 MinInterval，隔离节奏逻辑。
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 5, InitialInterval: 500 * time.Millisecond, MinInterval: 500 * time.Millisecond})
 
-	l, err := f.pool.Select("gemini-2.5-flash", "medium", nil, 0)
+	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 	if err != nil {
 		t.Fatalf("第一个请求应有名额：%v", err)
 	}
 	l.Release() // 节奏管的是发起间隔，和名额是否释放无关
-	_, err = f.pool.Select("gemini-2.5-flash", "medium", nil, 0)
+	_, err = f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 	var ue *UnavailableError
 	if !errors.As(err, &ue) || !ue.Busy || ue.RetryAt.IsZero() {
 		t.Fatalf("间隔内第二次应 Busy 并给出 RetryAt，实际 %v", err)
@@ -78,13 +78,13 @@ func TestAcquireWakesWhenPacingAllows(t *testing.T) {
 	f.pool.SetDefaultConcurrency(5)
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 5, InitialInterval: 300 * time.Millisecond, MinInterval: 300 * time.Millisecond})
 
-	l, err := f.pool.Select("gemini-2.5-flash", "medium", nil, 0)
+	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 	if err != nil {
 		t.Fatalf("第一个请求应有名额：%v", err)
 	}
 	l.Release() // 释放发生在下一个请求开始等之前，之后再没有释放可以唤醒它
 	start := time.Now()
-	l2, err := f.pool.Acquire(t.Context(), "gemini-2.5-flash", "medium", nil, 0, false, 5*time.Second)
+	l2, err := f.pool.Acquire(t.Context(), nil, "gemini-2.5-flash", "medium", nil, 0, false, 5*time.Second)
 	if err != nil {
 		t.Fatalf("节奏放行后应选上：%v", err)
 	}
@@ -103,7 +103,7 @@ func TestStrictWaitsForPacedPrefer(t *testing.T) {
 	f.pool.SetDefaultConcurrency(5)
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 5, InitialInterval: 300 * time.Millisecond, MinInterval: 300 * time.Millisecond})
 
-	l, err := f.pool.Select("gemini-2.5-flash", "medium", nil, a)
+	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, a)
 	if err != nil || l.Account.ID != a {
 		t.Fatalf("第一个请求应选中绑定账号 a：%v", err)
 	}
@@ -111,7 +111,7 @@ func TestStrictWaitsForPacedPrefer(t *testing.T) {
 
 	// 严格：a 在间隔内，b 随时可用，仍等 a 放行。
 	start := time.Now()
-	la, err := f.pool.Acquire(t.Context(), "gemini-2.5-flash", "medium", nil, a, true, 5*time.Second)
+	la, err := f.pool.Acquire(t.Context(), nil, "gemini-2.5-flash", "medium", nil, a, true, 5*time.Second)
 	if err != nil || la.Account.ID != a {
 		t.Fatalf("严格粘性应等绑定账号 a，实际 %v %v", la, err)
 	}
@@ -121,7 +121,7 @@ func TestStrictWaitsForPacedPrefer(t *testing.T) {
 	}
 
 	// 不严格：a 刚用过、又在间隔内，直接用 b。
-	lb, err := f.pool.Acquire(t.Context(), "gemini-2.5-flash", "medium", nil, a, false, 5*time.Second)
+	lb, err := f.pool.Acquire(t.Context(), nil, "gemini-2.5-flash", "medium", nil, a, false, 5*time.Second)
 	if err != nil || lb.Account.ID != b {
 		t.Fatalf("不严格时应临时用 b，实际 %v %v", lb, err)
 	}
@@ -136,7 +136,7 @@ func TestLeaseLimitReflectsWarmup(t *testing.T) {
 	f.pool.SetDefaultConcurrency(5)
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 1, Successes: 4, Age: time.Hour})
 
-	l, err := f.pool.Select("gemini-2.5-flash", "medium", nil, 0)
+	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestWarmupDisabled(t *testing.T) {
 
 	var held []*Lease
 	for range 3 {
-		l, err := f.pool.Select("gemini-2.5-flash", "medium", nil, 0)
+		l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 		if err != nil {
 			t.Fatalf("预热关闭时新号应能占满 3 个名额：%v", err)
 		}
