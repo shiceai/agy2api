@@ -11,6 +11,7 @@ import (
 //     只改已知是 proto 字段的层级，不递归进 responseSchema、functionCall.args 这类用户数据。
 //   - 去掉空 part（除 thought 外没有任何非空值）和因此变空的消息，上游会拒绝空 text。
 //   - text 为数组时合并成字符串，为其它非字符串值时转成字符串。
+//   - functionResponse 没有名字时按上一轮的 functionCall 补上（见 fillResponseNames）。
 func normalizeRequest(inner map[string]any) {
 	camelizeKeys(inner, "system_instruction", "generation_config", "tool_config", "safety_settings", "cached_content")
 	if gen, ok := inner["generationConfig"].(map[string]any); ok {
@@ -32,7 +33,64 @@ func normalizeRequest(inner map[string]any) {
 	}
 	if contents, ok := inner["contents"]; ok {
 		inner["contents"] = normalizeContents(contents)
+		fillResponseNames(inner["contents"])
 	}
+}
+
+// fillResponseNames 给没有名字的 functionResponse 补上名字：上游要求必填（缺了返回 400 "function_response.name:
+// Name cannot be empty"）。有的客户端回传并行工具调用的结果时只有第一个带名字（2026-11-29 线上见过，Gemini 原生接口）。
+// 按上一条 model 消息里的 functionCall 对：先按 id，对不上再按位置（之后各条消息里的第几个 functionResponse 对第几个
+// functionCall）。已有的名字不改，对不上的留给上游报错。
+func fillResponseNames(raw any) {
+	contents, _ := raw.([]any)
+	var calls []map[string]any // 上一条 model 消息里的 functionCall
+	n := 0                     // 这之后已经数过的 functionResponse 个数
+	for _, c := range contents {
+		content, _ := c.(map[string]any)
+		parts, _ := content["parts"].([]any)
+		if content["role"] == "model" {
+			calls, n = nil, 0
+			for _, p := range parts {
+				part, _ := p.(map[string]any)
+				if call, ok := part["functionCall"].(map[string]any); ok {
+					calls = append(calls, call)
+				}
+			}
+			continue
+		}
+		for _, p := range parts {
+			part, _ := p.(map[string]any)
+			resp, ok := part["functionResponse"].(map[string]any)
+			if !ok {
+				continue
+			}
+			k := n
+			n++
+			if name, _ := resp["name"].(string); name != "" {
+				continue
+			}
+			if name := callName(calls, resp["id"], k); name != "" {
+				resp["name"] = name
+			}
+		}
+	}
+}
+
+// callName 在 calls 里找 functionResponse 对应的调用名：id 相同的优先，没有时取第 k 个。
+func callName(calls []map[string]any, id any, k int) string {
+	if s, _ := id.(string); s != "" {
+		for _, call := range calls {
+			if call["id"] == s {
+				name, _ := call["name"].(string)
+				return name
+			}
+		}
+	}
+	if k < len(calls) {
+		name, _ := calls[k]["name"].(string)
+		return name
+	}
+	return ""
 }
 
 // normalizeContents 整理每条消息的 parts，去掉 parts 为空的消息。不是数组时原样返回。

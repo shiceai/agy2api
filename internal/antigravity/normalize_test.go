@@ -112,3 +112,34 @@ func TestNormalizeKeepsAbsentFields(t *testing.T) {
 		t.Fatalf("不应多出 parts：%s", got)
 	}
 }
+
+// 并行工具调用的结果缺名字时按上一轮的调用补：先按 id，对不上按位置；已有的名字不改，对不上的不动。
+func TestFillResponseNames(t *testing.T) {
+	req := envelopeRequest(t, `{"contents": [
+		{"role": "user", "parts": [{"text": "hi"}]},
+		{"role": "model", "parts": [
+			{"functionCall": {"id": "call_1", "name": "read", "args": {}}},
+			{"functionCall": {"id": "call_2", "name": "grep", "args": {}}},
+			{"functionCall": {"id": "call_3", "name": "glob", "args": {}}}
+		]},
+		{"role": "user", "parts": [
+			{"functionResponse": {"id": "call_3", "response": {}}},
+			{"function_response": {"id": "call_abc", "name": "", "response": {}}},
+			{"functionResponse": {"id": "call_1", "name": "custom", "response": {}}}
+		]},
+		{"role": "model", "parts": [{"functionCall": {"name": "read", "args": {}}}]},
+		{"role": "user", "parts": [{"functionResponse": {"response": {}}}]},
+		{"role": "user", "parts": [{"functionResponse": {"id": "x", "response": {}}}]}
+	]}`)
+	var names []any
+	for _, c := range req["contents"].([]any) {
+		for _, p := range c.(map[string]any)["parts"].([]any) {
+			if fr, ok := p.(map[string]any)["functionResponse"].(map[string]any); ok {
+				names = append(names, fr["name"])
+			}
+		}
+	}
+	if got, want := mustJSON(t, names), `["glob","grep","custom","read",null]`; got != want {
+		t.Fatalf("names = %s, want %s", got, want)
+	}
+}
