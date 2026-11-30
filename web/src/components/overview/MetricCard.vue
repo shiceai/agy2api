@@ -31,10 +31,18 @@ const props = defineProps<{
   details: [MetricDetail, MetricDetail]
   spark?: number[] // 最近几个小时的值，按时间升序
   ring?: { part: number; total: number } // 小环形图：part 占 total 的比例
-  stacked?: boolean // 底部两格改成上下排：同一排的卡片有一张放不下时由外面统一设上（见 cramped）
+  // 同一排的卡片有一张放不下时由外面统一设上（见 cramped）：stacked 把底部两格改成上下排，deltaBelow 把涨跌胶囊
+  // 放到主数字下面一行。
+  stacked?: boolean
+  deltaBelow?: boolean
 }>()
-// cramped 报告这张卡底部两格左右排放不放得下（放不下为 true），外面汇总后设 stacked，同一排的卡片一起改排法。
-const emit = defineEmits<{ cramped: [value: boolean] }>()
+// MetricCramped 是这张卡哪里放不下：底部两格左右排（details）、主数字和涨跌胶囊同一行（delta）。
+export interface MetricCramped {
+  details: boolean
+  delta: boolean
+}
+// cramped 报告这张卡哪里放不下，外面汇总后设 stacked、deltaBelow，同一排的卡片一起改排法。
+const emit = defineEmits<{ cramped: [value: MetricCramped] }>()
 
 // 类名写全，Tailwind 才扫描得到；color 是渐变用的颜色变量（SVG 的 stop-color 没有对应的工具类）。
 const tones: Record<MetricTone, { chip: string; line: string; dot: string; color: string }> = {
@@ -108,9 +116,8 @@ function monotonePath(pts: [number, number][]): string {
 // 底部两格放不放得下：量每格标签和数值文字的实际宽度（Range 量的是文字本身，不受当前排法影响，改排法后不会来回跳），
 // 加上间距超过格子的内宽就算放不下；有一格放不下，两格一起改成上下排，同一张卡里高矮一致，并报给外面（见 cramped）。
 const detailBox = ref<HTMLElement | null>(null)
-const cramped = ref(false)
-watch(cramped, (v) => emit('cramped', v))
-const stackDetails = computed(() => props.stacked || cramped.value)
+const detailsCramped = ref(false)
+const stackDetails = computed(() => props.stacked || detailsCramped.value)
 const GAP = 8
 function textWidth(el: Element | null): number {
   if (!el) return 0
@@ -120,7 +127,7 @@ function textWidth(el: Element | null): number {
 }
 function fitDetails() {
   const cells = detailBox.value ? [...detailBox.value.children] : []
-  cramped.value = cells.some((cell) => {
+  detailsCramped.value = cells.some((cell) => {
     const st = getComputedStyle(cell)
     const inner = cell.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight)
     return textWidth(cell.querySelector('dt')) + GAP + textWidth(cell.querySelector('dd')) > inner
@@ -129,6 +136,28 @@ function fitDetails() {
 useResizeObserver(detailBox, fitDetails)
 watch(() => props.details.map((d) => d.label + d.value).join('|'), () => nextTick(fitDetails))
 
+// 主数字和涨跌胶囊同一行放不放得下：左栏能用的宽度是顶部这一行减去右上的小趋势线或环形图（隐藏时为 0）和间距，
+// 不够放数字、间距和胶囊就算放不下，胶囊改到数字下面一行。两边的宽度都不随胶囊放哪一行变，不会来回跳。
+const topRow = ref<HTMLElement | null>(null)
+const valueEl = ref<HTMLElement | null>(null)
+const deltaCramped = ref(false)
+const deltaBelowValue = computed(() => props.deltaBelow || deltaCramped.value)
+function fitDelta() {
+  const row = topRow.value
+  const badge = row?.querySelector('[data-slot=badge]')
+  if (!row || !badge || !valueEl.value) {
+    deltaCramped.value = false
+    return
+  }
+  const side = row.children[1]?.getBoundingClientRect().width ?? 0
+  const room = row.clientWidth - (side ? side + 12 : 0) // 12 是这一行的 gap-3
+  deltaCramped.value = valueEl.value.getBoundingClientRect().width + GAP + badge.getBoundingClientRect().width > room
+}
+useResizeObserver(topRow, fitDelta)
+watch(() => [props.value, props.delta?.pct], () => nextTick(fitDelta))
+
+watch([detailsCramped, deltaCramped], ([details, delta]) => emit('cramped', { details, delta }))
+
 // 小环形图：半径 20、线宽 6，part 段从 12 点钟方向顺时针画，其余是失败色（没有时是底色）。
 const R = 20
 const C = 2 * Math.PI * R
@@ -136,9 +165,10 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
 </script>
 
 <template>
+  <!-- 底部两格贴着卡片底边（mt-auto）：同一排的卡片一样高，上面的内容高矮不一（如账号卡没有涨跌胶囊）时底部也对齐 -->
   <Card size="sm" class="min-w-0">
-    <CardContent class="space-y-3">
-      <div class="flex items-start justify-between gap-3">
+    <CardContent class="flex flex-1 flex-col gap-3">
+      <div ref="topRow" class="flex items-start justify-between gap-3">
         <div class="min-w-0 space-y-2.5">
           <div class="flex items-center gap-2">
             <span :class="['flex size-7 shrink-0 items-center justify-center rounded-lg', tones[tone].chip]" aria-hidden="true">
@@ -146,9 +176,10 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
             </span>
             <span class="truncate text-sm text-muted-foreground">{{ title }}</span>
           </div>
-          <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <!-- 主数字和涨跌胶囊：放得下时同一行；这张或同一排别的卡放不下时胶囊在数字下面一行（deltaBelowValue，见 fitDelta） -->
+          <div :class="deltaBelowValue ? 'flex flex-col items-start gap-1.5' : 'flex flex-wrap items-center gap-x-2 gap-y-1'">
             <!-- 大号数字用比例数字，tabular-nums 只用于需要竖向对齐的地方 -->
-            <span class="text-[1.75rem] leading-none font-semibold tracking-tight" :title="valueTitle">{{ value }}</span>
+            <span ref="valueEl" class="text-[1.75rem] leading-none font-semibold tracking-tight" :title="valueTitle">{{ value }}</span>
             <Badge
               v-if="delta && delta.pct !== 0"
               as="span"
@@ -203,7 +234,7 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
            不然数值放不下被截断 -->
       <dl
         ref="detailBox"
-        class="grid grid-cols-1 divide-y rounded-lg bg-muted/60 text-xs @xl/main:grid-cols-2 @xl/main:divide-x @xl/main:divide-y-0"
+        class="mt-auto grid grid-cols-1 divide-y rounded-lg bg-muted/60 text-xs @xl/main:grid-cols-2 @xl/main:divide-x @xl/main:divide-y-0"
       >
         <div
           v-for="d in details"

@@ -17,7 +17,7 @@ import SegmentedControl from '@/components/SegmentedControl.vue'
 import OpsHealthAlert from '@/components/ops/OpsHealthAlert.vue'
 import AccountsCard from '@/components/overview/AccountsCard.vue'
 import HealthTimeline from '@/components/overview/HealthTimeline.vue'
-import MetricCard, { type MetricDelta, type MetricDetail } from '@/components/overview/MetricCard.vue'
+import MetricCard, { type MetricCramped, type MetricDelta, type MetricDetail } from '@/components/overview/MetricCard.vue'
 import ModelUsageCard from '@/components/overview/ModelUsageCard.vue'
 import TrendChart, { type TrendMode } from '@/components/overview/TrendChart.vue'
 
@@ -126,9 +126,11 @@ const cards = computed(() => {
   ]
 })
 
-// 指标卡底部两格的排法四张一起变：有一张左右排放不下（按卡片名记），四张都改成上下排，看起来对称。
-const cramped = reactive<Record<string, boolean>>({})
-const stackDetails = computed(() => Object.values(cramped).some(Boolean))
+// 指标卡的排法四张一起变，看起来对称（各卡哪里放不下按卡片名记）：有一张底部两格左右排放不下，四张都改成上下排；
+// 有一张主数字和涨跌胶囊一行放不下，四张的胶囊都放到数字下面一行。
+const cramped = reactive<Record<string, MetricCramped>>({})
+const stackDetails = computed(() => Object.values(cramped).some((c) => c.details))
+const deltaBelow = computed(() => Object.values(cramped).some((c) => c.delta))
 
 const trendModes: { value: TrendMode; label: string }[] = [
   { value: 'requests', label: '请求' },
@@ -172,7 +174,14 @@ const availability = computed(() => {
 
     <!-- 四张指标卡：窄时两列两行，够宽时一行 -->
     <div class="grid grid-cols-2 gap-3 sm:gap-4 @5xl/main:grid-cols-4">
-      <MetricCard v-for="c in cards" :key="c.title" v-bind="c" :stacked="stackDetails" @cramped="(v) => (cramped[c.title] = v)" />
+      <MetricCard
+        v-for="c in cards"
+        :key="c.title"
+        v-bind="c"
+        :stacked="stackDetails"
+        :delta-below="deltaBelow"
+        @cramped="(v) => (cramped[c.title] = v)"
+      />
     </div>
 
     <!-- 趋势和模型用量：够宽时左宽右窄并排 -->
