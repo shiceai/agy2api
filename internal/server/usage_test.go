@@ -115,8 +115,8 @@ func TestOverviewHourly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ov struct {
-		Requests int64                `json:"requests"`
-		Hourly   []*store.HourlyUsage `json:"hourly"`
+		Today  store.UsageSummary   `json:"today"`
+		Hourly []*store.HourlyUsage `json:"hourly"`
 	}
 	decode(t, doReq(t, srv, http.MethodGet, "/api/admin/overview", nil, ""), &ov)
 	if len(ov.Hourly) != 24 {
@@ -143,8 +143,8 @@ func TestOverviewHourly(t *testing.T) {
 		}
 		sum += h.Requests
 	}
-	if sum != 2 || ov.Requests != 2 {
-		t.Fatalf("超出 24 小时的记录不应计入：趋势合计 %d，近 24 小时请求 %d", sum, ov.Requests)
+	if sum != 2 || ov.Today.Requests != 2 {
+		t.Fatalf("超出 24 小时的记录不应计入：趋势合计 %d，近 24 小时请求 %d", sum, ov.Today.Requests)
 	}
 }
 
@@ -165,12 +165,12 @@ func TestOverviewSince(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ov struct {
-		Requests int64                `json:"requests"`
-		Hourly   []*store.HourlyUsage `json:"hourly"`
+		Today  store.UsageSummary   `json:"today"`
+		Hourly []*store.HourlyUsage `json:"hourly"`
 	}
 	decode(t, doReq(t, srv, http.MethodGet, "/api/admin/overview?since="+strconv.FormatInt(since, 10), nil, ""), &ov)
-	if ov.Requests != 2 {
-		t.Fatalf("起点之前的记录不应计入，实际 %d", ov.Requests)
+	if ov.Today.Requests != 2 {
+		t.Fatalf("起点之前的记录不应计入，实际 %d", ov.Today.Requests)
 	}
 	if len(ov.Hourly) != 24 || ov.Hourly[0].Start != since || ov.Hourly[0].Requests != 1 {
 		t.Fatalf("趋势应从起点起 24 个小时：%d 个，第一个 %+v", len(ov.Hourly), ov.Hourly[0])

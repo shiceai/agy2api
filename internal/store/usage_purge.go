@@ -28,7 +28,7 @@ func (s *Store) UsageStorageStats(ctx context.Context, cutoff int64) (UsageStora
 
 // PurgeUsageBatch 删除一批早于 cutoff（Unix 毫秒）的用量记录（按 id 取最旧的 limit 条），返回删除的条数；
 // 0 表示没有了。删除前在同一个事务里把这些记录的 total_tokens 按 Key 累加到 api_keys.archived_tokens，
-// Key 的总量上限不会因为删旧记录而变少。
+// Key 的总量上限不会因为删旧记录而变少；把它们的合计累加到 usage_archive，概览的总统计也不变（见 UsageTotals）。
 func (s *Store) PurgeUsageBatch(ctx context.Context, cutoff int64, limit int) (int64, error) {
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -50,6 +50,20 @@ func (s *Store) PurgeUsageBatch(ctx context.Context, cutoff int64, limit int) (i
 		  SELECT COALESCE(SUM(u.total_tokens), 0) FROM usage_records u
 		  WHERE u.api_key_id = api_keys.id AND u.created_at < ?1 AND u.id <= ?2)
 		WHERE id IN (SELECT DISTINCT api_key_id FROM usage_records WHERE created_at < ?1 AND id <= ?2)`,
+		cutoff, maxID.Int64); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO usage_archive (id, requests, successes, prompt_tokens, output_tokens, cached_tokens, total_tokens,
+		                           cost_nanos, unpriced, first_at)
+		SELECT 1, `+summaryColumns+`, COALESCE(MIN(created_at), 0)
+		FROM usage_records WHERE created_at < ?1 AND id <= ?2
+		ON CONFLICT (id) DO UPDATE SET
+		  requests = requests + excluded.requests, successes = successes + excluded.successes,
+		  prompt_tokens = prompt_tokens + excluded.prompt_tokens, output_tokens = output_tokens + excluded.output_tokens,
+		  cached_tokens = cached_tokens + excluded.cached_tokens, total_tokens = total_tokens + excluded.total_tokens,
+		  cost_nanos = cost_nanos + excluded.cost_nanos, unpriced = unpriced + excluded.unpriced,
+		  first_at = CASE WHEN first_at = 0 OR excluded.first_at < first_at THEN excluded.first_at ELSE first_at END`,
 		cutoff, maxID.Int64); err != nil {
 		return 0, err
 	}

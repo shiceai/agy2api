@@ -191,7 +191,17 @@ type HourlyUsage struct {
 	Errors       int64 `json:"errors"` // 非 2xx 的请求数
 	PromptTokens int64 `json:"prompt_tokens"`
 	OutputTokens int64 `json:"output_tokens"`
-	TotalTokens  int64 `json:"total_tokens"`
+	CachedTokens int64 `json:"cached_tokens"` // 输入里命中缓存的部分（含在 PromptTokens 里）
+	// ThoughtsTokens 是推理 Token（不含在 OutputTokens 里，含在 TotalTokens 里）。
+	ThoughtsTokens int64 `json:"thoughts_tokens"`
+	TotalTokens    int64 `json:"total_tokens"`
+	// CostNanos 是算过费用的请求的费用合计（没有价格的不算）。
+	CostNanos int64 `json:"cost_nanos"`
+	// 以下是这一小时成功请求的耗时分位数（毫秒），由服务层按 UsageLatencies 填，没有样本时为空；
+	// 首字时间只有流式请求有。
+	FirstTokenP50 *int64 `json:"first_token_p50,omitempty"`
+	FirstTokenP95 *int64 `json:"first_token_p95,omitempty"`
+	LatencyP50    *int64 `json:"latency_p50,omitempty"`
 }
 
 const hourMs = 3600_000
@@ -202,7 +212,8 @@ func (s *Store) UsageHourly(ctx context.Context, since int64) ([]*HourlyUsage, e
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT ((created_at - ?) / ?) * ? + ? AS hour, COUNT(*),
 		       COALESCE(SUM(CASE WHEN status_code BETWEEN 200 AND 299 THEN 0 ELSE 1 END),0),
-		       COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(total_tokens),0)
+		       COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cached_tokens),0),
+		       COALESCE(SUM(thoughts_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(cost_nanos),0)
 		FROM usage_records WHERE created_at >= ?
 		GROUP BY hour ORDER BY hour`, since, hourMs, hourMs, since, since)
 	if err != nil {
@@ -212,7 +223,7 @@ func (s *Store) UsageHourly(ctx context.Context, since int64) ([]*HourlyUsage, e
 	var out []*HourlyUsage
 	for rows.Next() {
 		var h HourlyUsage
-		if err := rows.Scan(&h.Start, &h.Requests, &h.Errors, &h.PromptTokens, &h.OutputTokens, &h.TotalTokens); err != nil {
+		if err := rows.Scan(&h.Start, &h.Requests, &h.Errors, &h.PromptTokens, &h.OutputTokens, &h.CachedTokens, &h.ThoughtsTokens, &h.TotalTokens, &h.CostNanos); err != nil {
 			return nil, err
 		}
 		out = append(out, &h)

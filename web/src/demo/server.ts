@@ -9,12 +9,14 @@ import type {
   QuotaSummary,
   Account,
   AccountList,
+  AccountUsage,
   AccountStats,
   ApiKey,
   ApiKeySettings,
   ClientFilter,
   ClientFilterResponse,
   Cooldown,
+  HealthBucket,
   HourlyUsage,
   ImportResult,
   KeyModelStat,
@@ -31,6 +33,7 @@ import type {
   OpsStatus,
   OpsTask,
   Overview,
+  PoolStatus,
   PriceEntry,
   PricesView,
   ProbeResult,
@@ -43,6 +46,7 @@ import type {
   RejectedContext,
   RetentionView,
   UsageRequestSummary,
+  UsageSummary,
   Scheduling,
   SchedulingResponse,
   Settings,
@@ -521,7 +525,35 @@ function tickLive(): Live {
 tickLive()
 
 // 概览：同服务端，从 since（管理端传本地今天零点）起统计，不传时按近 24 小时（当前整点往前 23 小时）；
-// 趋势固定从起点起 24 个小时，按模型统计和趋势用同一个起点。
+// 趋势固定从起点起 24 个小时，请求健康 96 格，按模型、按账号统计和趋势用同一个起点；昨日是昨天同一时段。
+// 总计假装已经按保留期清理过一批更早的记录（演示总含已清理的部分）。
+const demoArchived: UsageSummary = {
+  requests: 18_420, successes: 18_105, prompt_tokens: 412_000_000, output_tokens: 9_800_000, cached_tokens: 236_000_000,
+  total_tokens: 428_000_000, cost_nanos: 612_400_000_000, unpriced: 0,
+}
+// callerKinds 同服务端 relay.CallerFailure：调用方自己造成的失败，不算进可用率。
+const callerKinds = new Set(['client_error', 'canceled', 'key_quota', 'model_not_allowed', 'client_filtered', 'context_rejected', 'remote_image', 'model_not_found', 'response_too_large'])
+const localKinds = new Set(['no_account', 'pool_paused', 'stream_idle', 'transport', 'proxy'])
+function summarize(rs: typeof usage): UsageSummary {
+  const u: UsageSummary = { requests: 0, successes: 0, prompt_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, cost_nanos: 0, unpriced: 0 }
+  for (const r of rs) {
+    u.requests++
+    if (r.status_code >= 200 && r.status_code < 300) u.successes++
+    u.prompt_tokens += r.prompt_tokens
+    u.output_tokens += r.output_tokens
+    u.cached_tokens += r.cached_tokens ?? 0
+    u.total_tokens += r.total_tokens
+    if (r.cost_nanos !== null) u.cost_nanos += r.cost_nanos
+    else if (r.total_tokens > 0) u.unpriced++
+  }
+  return u
+}
+// percentile 同服务端：最近秩法，没有样本时为 undefined。
+function percentile(vals: number[], p: number): number | undefined {
+  if (!vals.length) return undefined
+  const sorted = [...vals].sort((a, b) => a - b)
+  return sorted[Math.max(Math.ceil((p * sorted.length) / 100), 1) - 1]
+}
 function overview(since: number): Overview {
   const now = Date.now()
   const first = since || Math.floor(now / HOUR) * HOUR - 23 * HOUR
@@ -536,27 +568,92 @@ function overview(since: number): Overview {
     if (r.cost_nanos !== null) s.cost_nanos = (s.cost_nanos ?? 0) + r.cost_nanos
     byModel.set(r.request_model, s)
   }
-  const hourly: HourlyUsage[] = Array.from({ length: 24 }, (_, i) => ({ start: first + i * HOUR, requests: 0, errors: 0, prompt_tokens: 0, output_tokens: 0, total_tokens: 0 }))
-  for (const r of usage) {
+  const hourly: HourlyUsage[] = Array.from({ length: 24 }, (_, i) => ({
+    start: first + i * HOUR, requests: 0, errors: 0, prompt_tokens: 0, output_tokens: 0, cached_tokens: 0, thoughts_tokens: 0, total_tokens: 0, cost_nanos: 0,
+  }))
+  const firstTok: number[][] = hourly.map(() => [])
+  const latency: number[][] = hourly.map(() => [])
+  for (const r of day) {
     const i = Math.floor((r.created_at - first) / HOUR)
     if (i < 0 || i >= 24) continue
     const h = hourly[i]
     h.requests++
-    if (r.status_code < 200 || r.status_code >= 300) h.errors++
+    const ok = r.status_code >= 200 && r.status_code < 300
+    if (!ok) h.errors++
     h.prompt_tokens += r.prompt_tokens
     h.output_tokens += r.output_tokens
+    h.cached_tokens += r.cached_tokens ?? 0
+    h.thoughts_tokens += r.thoughts_tokens ?? 0
     h.total_tokens += r.total_tokens
+    h.cost_nanos += r.cost_nanos ?? 0
+    if (ok) {
+      latency[i].push(r.latency_ms)
+      if (r.first_token_ms !== null) firstTok[i].push(r.first_token_ms)
+    }
+  }
+  hourly.forEach((h, i) => {
+    h.first_token_p50 = percentile(firstTok[i], 50)
+    h.first_token_p95 = percentile(firstTok[i], 95)
+    h.latency_p50 = percentile(latency[i], 50)
+  })
+  const health: HealthBucket[] = Array.from({ length: 96 }, (_, i) => ({ start: first + i * 15 * MIN, success: 0, upstream: 0, local: 0, caller: 0 }))
+  for (const r of day) {
+    const b = health[Math.floor((r.created_at - first) / (15 * MIN))]
+    if (!b) continue
+    const kind = r.detail?.error?.kind ?? ''
+    if (r.status_code >= 200 && r.status_code < 300) b.success++
+    else if (callerKinds.has(kind)) b.caller++
+    else if (localKinds.has(kind)) b.local++
+    else b.upstream++
   }
   const lv = tickLive()
+  const byAccount = new Map<number, AccountUsage>()
+  for (const r of day) {
+    if (!r.account_id) continue
+    const a = accounts.find((x) => x.id === r.account_id)
+    const s = byAccount.get(r.account_id) ?? { account_id: r.account_id, name: a ? a.name || a.email : '', requests: 0, errors: 0, total_tokens: 0, last_at: 0, in_flight: lv.in_flight[String(r.account_id)] ?? 0 }
+    s.requests++
+    if (r.status_code < 200 || r.status_code >= 300) s.errors++
+    s.total_tokens += r.total_tokens
+    s.last_at = Math.max(s.last_at, r.created_at)
+    byAccount.set(r.account_id, s)
+  }
+  const pool: PoolStatus = {
+    total: accounts.length, available: 0, cooling: 0, warming: 0, paused: 0, disabled: 0, banned: 0, token_invalid: 0, unsynced: 0,
+    slots: 0, in_flight: lv.total, strategy: scheduling.strategy, sticky: scheduling.sticky ? scheduling.sticky_mode : 'off',
+  }
+  for (const a of accounts) {
+    if (a.status !== 'enabled') {
+      pool.disabled++
+      if (a.disabled_reason?.includes('TOS_VIOLATION')) pool.banned++
+      if (a.disabled_reason?.includes('invalid_grant')) pool.token_invalid++
+      continue
+    }
+    if (!a.project_id) {
+      pool.unsynced++
+      continue
+    }
+    if (a.proxy_paused_until > now || proxyById(a.proxy_id)?.status === 'disabled' || (scheduling.require_proxy && !a.proxy_id)) {
+      pool.paused++
+      continue
+    }
+    const w = demoWarmup(a, now)
+    if (a.cooldowns.some((c) => c.until > now)) pool.cooling++
+    else if (w) pool.warming++
+    else pool.available++
+    pool.slots += w ? w.limit : a.max_concurrency || scheduling.concurrency
+  }
+  const totals = summarize(usage)
+  for (const k of Object.keys(demoArchived) as (keyof UsageSummary)[]) totals[k] += demoArchived[k]
   return {
-    accounts_total: accounts.length,
-    accounts_ready: accounts.filter((a) => a.status === 'enabled' && proxyById(a.proxy_id)?.status !== 'disabled').length,
-    api_keys_total: keys.length,
-    api_keys_enabled: keys.filter((k) => k.status === 'enabled' && !(k.expires_at > 0 && k.expires_at <= now)).length,
-    requests: day.length,
-    in_flight: lv.total,
-    usage_by_model: [...byModel.values()].sort((a, b) => b.requests - a.requests),
+    today: summarize(day),
+    yesterday: summarize(usage.filter((r) => r.created_at >= first - DAY && r.created_at < now - DAY)),
+    totals: { ...totals, since: start - 64 * DAY },
     hourly,
+    health,
+    usage_by_model: [...byModel.values()].sort((a, b) => b.requests - a.requests),
+    by_account: [...byAccount.values()].sort((a, b) => b.requests - a.requests),
+    pool,
   }
 }
 

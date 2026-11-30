@@ -75,6 +75,25 @@ func FailureSource(kind string) string {
 	return failureSources[kind]
 }
 
+// callerKinds 是调用方自己造成的失败：请求本身有错（上游回 4xx）、客户端断开、被 Key 的额度或允许的模型、客户端过滤、
+// 被拒上下文拦下、远程图片下载失败、模型不存在、非流式响应太大（该用流式）。概览的请求健康不把它们算进可用率。
+var callerKinds = map[string]bool{
+	string(antigravity.KindClientError): true,
+	KindCanceled:                        true,
+	KindKeyQuota:                        true,
+	KindModelNotAllowed:                 true,
+	KindClientFiltered:                  true,
+	KindContextRejected:                 true,
+	KindRemoteImage:                     true,
+	KindModelNotFound:                   true,
+	KindResponseTooLarge:                true,
+}
+
+// CallerFailure 报告失败分类是不是调用方自己造成的（见 callerKinds）。
+func CallerFailure(kind string) bool {
+	return callerKinds[kind]
+}
+
 // FailureKinds 返回来源是 sources 之一的失败分类，按字母排序。
 func FailureKinds(sources ...string) []string {
 	var out []string

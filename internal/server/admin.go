@@ -460,65 +460,6 @@ func (s *Service) adminAccountStats(w http.ResponseWriter, r *http.Request) {
 
 // --- 概览 ---
 
-func (s *Service) adminOverview(w http.ResponseWriter, r *http.Request) {
-	since, err := overviewSince(r.URL.Query().Get("since"), time.Now())
-	if err != nil {
-		adminError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	accounts, err := s.store.ListAccounts(r.Context(), s.enc)
-	if err != nil {
-		adminError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	keys, err := s.store.ListAPIKeys(r.Context())
-	if err != nil {
-		adminError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	// 按模型统计和按小时趋势用同一个起点，数字对得上；趋势固定 24 个小时（今日时是当天 0～23 点，没到的小时为 0）。
-	stats, err := s.store.UsageByModel(r.Context(), since)
-	if err != nil {
-		adminError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	rows, err := s.store.UsageHourly(r.Context(), since)
-	if err != nil {
-		adminError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	enabled := 0
-	for _, a := range accounts {
-		if a.Enabled() && a.ProjectID != "" {
-			enabled++
-		}
-	}
-	keysEnabled := 0
-	for _, k := range keys {
-		if k.Status == store.StatusEnabled {
-			keysEnabled++
-		}
-	}
-	var reqs int64
-	for _, st := range stats {
-		reqs += st.Requests
-	}
-	inFlight := 0
-	for _, n := range s.relay.InFlight() {
-		inFlight += n
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"accounts_total":   len(accounts),
-		"accounts_ready":   enabled,
-		"api_keys_total":   len(keys),
-		"api_keys_enabled": keysEnabled,
-		"requests":         reqs,
-		"in_flight":        inFlight,
-		"usage_by_model":   stats,
-		"hourly":           fillHours(since, 24, rows),
-	})
-}
-
 // overviewSince 解析概览的统计起点。管理端传浏览器本地的今天零点（概览按当日统计；时区以浏览器为准，服务器
 // 可能是 UTC）；必须是最近 48 小时内、不晚于现在的 Unix 毫秒（零点最多在 24 小时前，夏令时等留出余量）。
 // 不传时按近 24 小时：当前整点小时往前 23 个小时。

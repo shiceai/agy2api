@@ -495,27 +495,83 @@ export interface UsageLog extends UsageRecord {
   source?: FailureSource
 }
 export type FailureSource = 'upstream' | 'gateway' | 'network' | 'client'
-// HourlyUsage 是一个小时的用量；start 是这一小时的起点（UTC 整点，Unix 毫秒），errors 是非 2xx 请求数。
+// HourlyUsage 是一个小时的用量；start 是这一小时的起点（Unix 毫秒），errors 是非 2xx 请求数。
+// cached_tokens 含在 prompt_tokens 里，thoughts_tokens 不含在 output_tokens 里；first_token_*、latency_p50 是
+// 这一小时成功请求的耗时分位数（毫秒，首字只有流式有），没有样本时没有。
 export interface HourlyUsage {
   start: number
   requests: number
   errors: number
   prompt_tokens: number
   output_tokens: number
+  cached_tokens: number
+  thoughts_tokens: number
   total_tokens: number
+  cost_nanos: number // 算过费用的请求的费用合计
+  first_token_p50?: number
+  first_token_p95?: number
+  latency_p50?: number
 }
-// Overview 的"近 24 小时"是当前小时加前 23 个小时；hourly 固定 24 项，按时间升序。
-// Overview 是概览：统计从请求里的 since（管理端传本地今天零点）起，hourly 是从起点起的 24 个小时。
-export interface Overview {
-  accounts_total: number
-  accounts_ready: number
-  api_keys_total: number
-  api_keys_enabled: number
-  requests: number // 统计区间内的请求数
-  // 取概览时进行中的生成请求总数（实时并发），要实时刷新用 /api/admin/live（见 lib/live）。
+// UsageSummary 是一段时间的用量合计：successes 是 2xx 的请求数，cached_tokens 含在 prompt_tokens 里，
+// unpriced 是有 Token 却没算出费用的请求数（费用因此偏低）。
+export interface UsageSummary {
+  requests: number
+  successes: number
+  prompt_tokens: number
+  output_tokens: number
+  cached_tokens: number
+  total_tokens: number
+  cost_nanos: number
+  unpriced: number
+}
+// HealthBucket 是请求健康的一格（15 分钟）：可用率 = success /（success + upstream + local），caller 是调用方
+// 自己造成的失败（请求本身有错、客户端断开、被 Key 或过滤规则拦下等），不算进可用率。
+export interface HealthBucket {
+  start: number
+  success: number
+  upstream: number
+  local: number
+  caller: number
+}
+// AccountUsage 是一个账号今日的用量；name 是名称（没有时是邮箱），账号已删除时为空。
+export interface AccountUsage {
+  account_id: number
+  name: string
+  requests: number
+  errors: number
+  total_tokens: number
+  last_at: number
   in_flight: number
-  usage_by_model: ModelStat[]
+}
+// PoolStatus 是号池里各状态的账号数（互斥）：cooling 有模型在冷却（其它模型照常可用），paused 是代理连不上、
+// 代理停用或只用绑定代理的账号时没绑代理；banned、token_invalid 是停用里因条款封禁、令牌失效被自动停用的。
+// slots 是能接请求的账号（可用、冷却、预热）的并发上限之和。
+export interface PoolStatus {
+  total: number
+  available: number
+  cooling: number
+  warming: number
+  paused: number
+  disabled: number
+  banned: number
+  token_invalid: number
+  unsynced: number
+  slots: number
+  in_flight: number
+  strategy: string
+  sticky: string
+}
+// Overview 是概览：today 从请求里的 since（管理端传本地今天零点）起到现在，yesterday 是昨天同一时段（算较昨日），
+// totals 是全部用量（含已按保留期清理掉的，since 是统计起点）；hourly 是从起点起的 24 个小时，health 是 96 格。
+export interface Overview {
+  today: UsageSummary
+  yesterday: UsageSummary
+  totals: UsageSummary & { since: number }
   hourly: HourlyUsage[]
+  health: HealthBucket[]
+  usage_by_model: ModelStat[]
+  by_account: AccountUsage[]
+  pool: PoolStatus
 }
 // Live 是 /api/admin/live 的实时并发：in_flight 是账号 ID（字符串键）→ 进行中请求数，total 是总数，
 // warmup 是还在新号预热的账号（账号 ID → 预热情况，预热关闭时为空），pool_pause 是生效中的封禁后全池暂停（没有时为 null），
