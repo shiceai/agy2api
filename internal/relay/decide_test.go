@@ -27,6 +27,8 @@ func TestDecide(t *testing.T) {
 			decision{action: actionReturn, cooldown: p.ModelForbiddenCooldown}},
 		{"原因不明的 403：不动账号，不换号", antigravity.UpstreamError{Kind: antigravity.KindForbidden},
 			decision{action: actionReturn}},
+		{"出口地区不受支持：停用，换号", antigravity.UpstreamError{Kind: antigravity.KindLocationUnsupported},
+			decision{action: actionRetry, disable: ReasonLocationUnsupported}},
 		{"额度耗尽带恢复时间：冷却到恢复，换号", antigravity.UpstreamError{Kind: antigravity.KindQuotaExhausted, ResetAt: now.Add(6 * time.Hour)},
 			decision{action: actionRetry, cooldown: 6 * time.Hour}},
 		{"恢复时间离谱：封顶 8 天", antigravity.UpstreamError{Kind: antigravity.KindQuotaExhausted, ResetAt: now.Add(30 * 24 * time.Hour)},

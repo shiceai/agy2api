@@ -34,6 +34,7 @@ const (
 	hugeBody          = 2002 // 非流式返回超过 antigravity 上限（64 MiB）的 200 响应
 	midStream429      = 2003 // 流式发一帧正常内容后推来 429 额度耗尽的错误帧
 	inBand503         = 2004 // 回 200，但正文（流式是第一帧）是 503 错误
+	location400       = 4001 // 出口地区不受支持（2026-11-30 线上原文）
 	dropBeforeFrame   = 2005 // 流式回了 200 响应头，第一帧之前断开连接
 	stallBeforeFrame  = 2006 // 流式回了 200 响应头，之后不发数据，直到请求被取消
 )
@@ -228,6 +229,10 @@ func (f *fakeUpstream) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": 403, "message": "The caller does not have access to model x"}})
 	case unknown403:
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": 403, "message": "forbidden"}})
+	case location400:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
+			"code": 400, "message": "User location is not supported for the API use.", "status": "FAILED_PRECONDITION",
+		}})
 	case transient429:
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{"code": 429, "status": "RESOURCE_EXHAUSTED"}})
 	case namedRate429:
@@ -621,6 +626,43 @@ func TestForbiddenHandling(t *testing.T) {
 				t.Fatalf("应冷却 gemini-2.5-flash 约 %v：%+v", tc.cooldown, cds)
 			}
 		})
+	}
+}
+
+// 出口地区不受支持：停用这个账号并在本次请求里换号，客户端拿到别的账号的结果；用量记成功，尝试里留着这次失败，
+// 只剩这个账号时返回 503，不带上游说明。
+func TestLocationUnsupported(t *testing.T) {
+	e := newEnv(t, "a", "b")
+	e.up.script["a"] = []int{location400}
+	ctx := logx.WithRequestID(context.Background(), "req-location")
+	resp, err := e.relay.Generate(ctx, Request{Model: "gemini-2.5-flash", Stream: true,
+		Body: map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}}}}})
+	if err != nil {
+		t.Fatalf("应换号成功：%v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Close()
+	if rt := e.account(resp.call.lease.Account.ID); rt != "b" {
+		t.Fatalf("应由 b 返回，实际 %s", rt)
+	}
+	acc, _ := e.store.GetAccount(context.Background(), e.enc, e.ids["a"])
+	if acc.Status != store.StatusDisabled || acc.DisabledReason != ReasonLocationUnsupported {
+		t.Fatalf("应停用 a 并记原因，实际 %s %q", acc.Status, acc.DisabledReason)
+	}
+	if got := e.servedBy("gemini-2.5-flash", 2); got["a"] != 0 {
+		t.Fatalf("停用后不应再选 a：%v", got)
+	}
+	rec, d := e.usageByRequest("req-location")
+	if rec.StatusCode != http.StatusOK || len(d.Attempts) != 2 || d.Attempts[0].Result != string(antigravity.KindLocationUnsupported) {
+		t.Fatalf("用量应记成功、两次尝试，第一次是地区不受支持：status %d attempts %+v", rec.StatusCode, d.Attempts)
+	}
+
+	// 只剩这个账号：停用后没有可用账号，返回 503。
+	e = newEnv(t, "a")
+	e.up.script["a"] = []int{location400}
+	_, _, _, err = e.generate("gemini-2.5-flash", false)
+	if re := relayError(t, err); re.Status != http.StatusServiceUnavailable || strings.Contains(re.Message, "location") {
+		t.Fatalf("应返回 503 且不带上游说明，实际 %+v", re)
 	}
 }
 

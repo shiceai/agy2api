@@ -120,7 +120,8 @@ func TestResponseTooLargeNotRetried(t *testing.T) {
 func TestFailureSources(t *testing.T) {
 	kinds := []string{
 		string(antigravity.KindUnauthorized), string(antigravity.KindTOSViolation), string(antigravity.KindValidationRequired),
-		string(antigravity.KindModelForbidden), string(antigravity.KindForbidden), string(antigravity.KindQuotaExhausted),
+		string(antigravity.KindModelForbidden), string(antigravity.KindForbidden), string(antigravity.KindLocationUnsupported),
+		string(antigravity.KindQuotaExhausted),
 		string(antigravity.KindRateLimit), string(antigravity.KindModelCapacity), string(antigravity.KindServerError),
 		string(antigravity.KindClientError),
 		KindNoAccount, KindModelNotFound, KindCanceled, KindTransport, KindProxy, KindKeyQuota, KindModelNotAllowed,

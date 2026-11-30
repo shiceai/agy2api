@@ -18,6 +18,8 @@ const (
 const (
 	ReasonTOSViolation = "条款封禁（TOS_VIOLATION）"
 	ReasonInvalidGrant = "refresh token 已失效（invalid_grant）"
+	// ReasonLocationUnsupported：上游按出口 IP 判定地区不受支持，换绑代理后手动启用。
+	ReasonLocationUnsupported = "出口地区不受上游支持（User location is not supported）"
 )
 
 // action 是对一次上游失败的处理方式。
@@ -50,11 +52,14 @@ type decision struct {
 //
 // 403 一律不在本次请求里换号：如果是请求内容触发的，换号可能连累其他账号；
 // 账号状态已经更新，客户端重试时自然会换到别的号。401 先在 Generate 里刷新令牌同号重试，
-// 仍是 401 才走到这里换号。
+// 仍是 401 才走到这里换号。出口地区不受支持和请求内容无关：停用这个账号（出口不换就一直用不了，
+// 暂停到期还会再撞），换号重试。
 func decide(e antigravity.UpstreamError, p Policy, now time.Time) decision {
 	switch e.Kind {
 	case antigravity.KindTOSViolation:
 		return decision{action: actionReturn, disable: ReasonTOSViolation}
+	case antigravity.KindLocationUnsupported:
+		return decision{action: actionRetry, disable: ReasonLocationUnsupported}
 	case antigravity.KindValidationRequired:
 		return decision{action: actionReturn, cooldown: p.ValidationCooldown}
 	case antigravity.KindModelForbidden:

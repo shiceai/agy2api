@@ -11,6 +11,7 @@ export const resultLabels: Record<string, string> = {
   validation_required: '需要验证',
   model_forbidden: '无权使用模型',
   forbidden: '无权访问',
+  location_unsupported: '地区不支持',
   quota_exhausted: '额度耗尽',
   rate_limit: '瞬时限流',
   model_capacity: '容量不足',

@@ -18,12 +18,15 @@ const (
 	KindTOSViolation       ErrorKind = "tos_violation"       // 403：条款封禁，账号被永久停用
 	KindValidationRequired ErrorKind = "validation_required" // 403：账号需要额外验证，临时性的
 	KindModelForbidden     ErrorKind = "model_forbidden"     // 403：账号无权使用该模型
-	KindForbidden          ErrorKind = "forbidden"           // 403：原因不明（地区限制、订阅校验等）
-	KindQuotaExhausted     ErrorKind = "quota_exhausted"     // 429：额度窗口耗尽
-	KindRateLimit          ErrorKind = "rate_limit"          // 429：瞬时限流
-	KindModelCapacity      ErrorKind = "model_capacity"      // 429/503：模型全局容量不足
-	KindServerError        ErrorKind = "server_error"        // 5xx、408
-	KindClientError        ErrorKind = "client_error"        // 其它 4xx：请求本身的问题
+	KindForbidden          ErrorKind = "forbidden"           // 403：原因不明（订阅校验等）
+	// KindLocationUnsupported：上游认为请求来自不支持的地区（按出口 IP 判断），换号也许能走别的出口。
+	// 2026-11-30 线上实际是 400 FAILED_PRECONDITION "User location is not supported for the API use."，按原文识别。
+	KindLocationUnsupported ErrorKind = "location_unsupported"
+	KindQuotaExhausted      ErrorKind = "quota_exhausted" // 429：额度窗口耗尽
+	KindRateLimit           ErrorKind = "rate_limit"      // 429：瞬时限流
+	KindModelCapacity       ErrorKind = "model_capacity"  // 429/503：模型全局容量不足
+	KindServerError         ErrorKind = "server_error"    // 5xx、408
+	KindClientError         ErrorKind = "client_error"    // 其它 4xx：请求本身的问题
 )
 
 // UpstreamError 是对一个上游非 2xx 响应的分类结果。
@@ -103,6 +106,10 @@ var (
 		"does not have access to model",
 		"not allowed to use model",
 	}
+	// locationMarkers 是出口地区不受支持的判定文本，只收有真实响应的写法（见 KindLocationUnsupported）。
+	locationMarkers = []string{
+		"user location is not supported",
+	}
 )
 
 // ClassifyError 分类一个上游非 2xx 响应。header 可为 nil；now 用来把相对时长换成绝对时间。
@@ -120,6 +127,8 @@ func ClassifyError(status int, header http.Header, body []byte, now time.Time) U
 	switch {
 	case status == http.StatusUnauthorized:
 		e.Kind = KindUnauthorized
+	case status >= 400 && status < 500 && containsAny(text, locationMarkers):
+		e.Kind = KindLocationUnsupported
 	case status == http.StatusForbidden:
 		e.Kind = classify403(e.Reason, text)
 	case status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable:
