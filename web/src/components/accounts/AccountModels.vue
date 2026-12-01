@@ -80,7 +80,8 @@ async function copy(id: string) {
       <div class="px-2 pt-1 pb-0.5 text-xs text-muted-foreground">{{ g.label }}</div>
       <!-- 一项：第一行是显示名，状态在同一行靠右（只和较短的显示名争宽度，档位多时也不会被挤到下面；手机上放不下时整个
            换到显示名下面，显示名不折断）；第二行是客户端里填的名字、复制图标和档位。没有显示名时第一行就是填的名字和复制
-           图标，档位放第二行。复制按钮 24px，上下各收 2px，和档位标签（20px）同高，不撑高这一行 -->
+           图标，档位放第二行。两行间隔 4px（状态标签带边框、档位标签有底色，贴着不好看）。复制按钮 24px，上下各收 2px，
+           和档位标签（20px）同高，不撑高这一行 -->
       <div v-for="e in g.entries" :key="e.id" class="px-2 py-1.5">
         <div class="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
           <div v-if="e.name !== e.id" class="min-w-0">{{ e.name }}</div>
@@ -97,7 +98,7 @@ async function copy(id: string) {
             </div>
           </template>
         </div>
-        <div v-if="e.name !== e.id || e.tiers.length" class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <div v-if="e.name !== e.id || e.tiers.length" class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
           <template v-if="e.name !== e.id">
             <span class="text-xs wrap-anywhere text-muted-foreground">{{ e.id }}</span>
             <Button variant="ghost" size="icon-xs" class="-my-0.5 -ml-1 text-muted-foreground" :aria-label="`复制 ${e.id}`" @click="copy(e.id)">
