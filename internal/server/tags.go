@@ -3,6 +3,8 @@ package server
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -42,3 +44,64 @@ func normalizeTags(raw []string) ([]string, error) {
 
 // errTooManyTags 是标签超过上限时返回给管理端的原因。
 var errTooManyTags = fmt.Errorf("一个账号最多 %d 个标签", store.AccountTagsMax)
+
+// adminRenameTag 把所有账号上的一个标签改名（账号页"标签"弹窗）：{"from": 原标签, "to": 新名字}，不分大小写；
+// 账号已经有新名字时合并成一个。返回涉及的账号数。
+func (s *Service) adminRenameTag(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if !decodeAdminJSON(w, r, 1<<10, &req) {
+		return
+	}
+	from := strings.TrimSpace(req.From)
+	to, err := normalizeTags([]string{req.To})
+	if err == nil && len(to) == 0 {
+		err = errors.New("请填写新的标签名")
+	}
+	if err == nil && from == "" {
+		err = errors.New("请填写要改的标签")
+	}
+	if err != nil {
+		adminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	n, err := s.store.RenameAccountTag(r.Context(), from, to[0])
+	if errors.Is(err, store.ErrNotFound) {
+		adminError(w, http.StatusNotFound, "没有账号带这个标签")
+		return
+	}
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	slog.InfoContext(r.Context(), "已修改标签", "from", from, "to", to[0], "accounts", n)
+	writeJSON(w, http.StatusOK, map[string]any{"affected": n})
+}
+
+// adminDeleteTag 从所有账号去掉一个标签：{"tag": 标签}，不分大小写。返回涉及的账号数。
+func (s *Service) adminDeleteTag(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Tag string `json:"tag"`
+	}
+	if !decodeAdminJSON(w, r, 1<<10, &req) {
+		return
+	}
+	tag := strings.TrimSpace(req.Tag)
+	if tag == "" {
+		adminError(w, http.StatusBadRequest, "请填写标签")
+		return
+	}
+	n, err := s.store.DeleteAccountTag(r.Context(), tag)
+	if errors.Is(err, store.ErrNotFound) {
+		adminError(w, http.StatusNotFound, "没有账号带这个标签")
+		return
+	}
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	slog.InfoContext(r.Context(), "已删除标签", "tag", tag, "accounts", n)
+	writeJSON(w, http.StatusOK, map[string]any{"affected": n})
+}

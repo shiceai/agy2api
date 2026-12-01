@@ -72,6 +72,9 @@ func (s *Service) Router() http.Handler {
 		r.Post("/account-groups", s.adminCreateGroup)
 		r.Put("/account-groups/{id}", s.adminRenameGroup)
 		r.Delete("/account-groups/{id}", s.adminDeleteGroup)
+		// 标签可能含空格、斜杠，放在请求体里，不放路径。
+		r.Post("/account-tags/rename", s.adminRenameTag)
+		r.Post("/account-tags/delete", s.adminDeleteTag)
 
 		r.Get("/proxies", s.adminListProxies)
 		r.Post("/proxies", s.adminAddProxies)

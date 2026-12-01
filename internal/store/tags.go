@@ -78,6 +78,45 @@ func (s *Store) RemoveAccountsTags(ctx context.Context, ids []int64, tags []stri
 	return err
 }
 
+// RenameAccountTag 把所有账号上的标签 from 改成 to（都不分大小写），返回涉及的账号数，没有账号带 from 时返回 ErrNotFound。
+// 账号已经有 to 时两个合并：留下原来的 to、去掉 from；只改写法（如大小写）时原地改。改名的标签在账号上的位置不变。
+func (s *Store) RenameAccountTag(ctx context.Context, from, to string) (int64, error) {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int64
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM account_tags WHERE tag=?`, from).Scan(&n); err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, ErrNotFound
+	}
+	// 合并：同一账号上另有一条是 to 的（不是 from 自己那条），去掉 from。
+	if _, err := tx.ExecContext(ctx, `DELETE FROM account_tags AS a WHERE a.tag=? AND EXISTS (
+		SELECT 1 FROM account_tags AS b WHERE b.account_id=a.account_id AND b.tag=? AND b.rowid<>a.rowid)`, from, to); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE account_tags SET tag=? WHERE tag=?`, to, from); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+// DeleteAccountTag 从所有账号去掉标签 tag（不分大小写），返回涉及的账号数，没有账号带它时返回 ErrNotFound。
+func (s *Store) DeleteAccountTag(ctx context.Context, tag string) (int64, error) {
+	res, err := s.execCtx(ctx, `DELETE FROM account_tags WHERE tag=?`, tag)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return 0, ErrNotFound
+	}
+	return n, nil
+}
+
 // insertTags 给账号逐个加标签，已有的（不分大小写）跳过；不存在的账号跳过（外键挡住前先用 SELECT 过滤）。
 func insertTags(ctx context.Context, tx *sql.Tx, ids []int64, tags []string) error {
 	for _, id := range ids {

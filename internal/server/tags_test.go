@@ -9,7 +9,8 @@ import (
 	"testing"
 )
 
-// 标签接口：账号设置整体替换（去空白、不分大小写去重），批量加、去；超长、超过上限、批量时没给标签返回 400。
+// 标签接口：账号设置整体替换（去空白、不分大小写去重），批量加、去；超长、超过上限、批量时没给标签返回 400；
+// 全局改名（合并）和删除。
 func TestAccountTagsAdmin(t *testing.T) {
 	svc, _ := newTestService(t)
 	srv := httptest.NewServer(svc.Router())
@@ -64,5 +65,31 @@ func TestAccountTagsAdmin(t *testing.T) {
 	}
 	if _, tags := current(); !reflect.DeepEqual(tags, []string{"Pro", "家庭"}) {
 		t.Fatalf("批量去标签后：%v", tags)
+	}
+
+	// 全局改名（账号已有新名字时合并）、删除；没有账号带这个标签 404，新名字为空 400。
+	post := func(path, body string) *http.Response {
+		return doReq(t, srv, http.MethodPost, path, nil, body)
+	}
+	if resp := post("/api/admin/account-tags/rename", `{"from":"pro","to":" 家庭 "}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("改名：%d %s", resp.StatusCode, readBody(resp))
+	}
+	if _, tags := current(); !reflect.DeepEqual(tags, []string{"家庭"}) {
+		t.Fatalf("改成已有的标签应合并，实际 %v", tags)
+	}
+	if resp := post("/api/admin/account-tags/rename", `{"from":"没有的","to":"x"}`); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("改不存在的标签应返回 404，实际 %d", resp.StatusCode)
+	}
+	if resp := post("/api/admin/account-tags/rename", `{"from":"家庭","to":"  "}`); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("新名字为空应返回 400，实际 %d", resp.StatusCode)
+	}
+	if resp := post("/api/admin/account-tags/delete", `{"tag":"家庭"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("删除：%d %s", resp.StatusCode, readBody(resp))
+	}
+	if _, tags := current(); len(tags) != 0 {
+		t.Fatalf("删除后应没有标签，实际 %v", tags)
+	}
+	if resp := post("/api/admin/account-tags/delete", `{"tag":"家庭"}`); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("再删应返回 404，实际 %d", resp.StatusCode)
 	}
 }
