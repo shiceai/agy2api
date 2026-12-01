@@ -4,7 +4,7 @@ import { RefreshCw, Stethoscope } from '@lucide/vue'
 import { api, type Account, type AccountGroup, type AccountStats, type Proxy, type WarmupState } from '@/api/client'
 import AccountGroupPicker from './AccountGroupPicker.vue'
 import AccountTagsPicker from './AccountTagsPicker.vue'
-import { cn, fmtAgo, fmtDuration, fmtNum, fmtRemaining, fmtShortTime, fmtSpan, fmtTime } from '@/lib/utils'
+import { cn, fmtAgo, fmtDuration, fmtNum, fmtShortTime, fmtSpan, fmtTime } from '@/lib/utils'
 import { quotaStale } from '@/lib/quota'
 import { fmtCost } from '@/lib/cost'
 import { resultLabel } from '@/lib/usage'
@@ -16,6 +16,7 @@ import PlanBadge from '@/components/PlanBadge.vue'
 import QuotaWindowList from '@/components/QuotaWindowList.vue'
 import SegmentedControl from '@/components/SegmentedControl.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import CooldownList from '@/components/CooldownList.vue'
 import UsageDetailDialog from '@/components/usage/UsageDetailDialog.vue'
 import ProbeDialog from './ProbeDialog.vue'
 import AccountProxyPicker from './AccountProxyPicker.vue'
@@ -177,15 +178,9 @@ async function saveWeekly() {
             <!-- 冷却中的模型 -->
             <section v-if="shown.cooldowns?.length" class="py-5">
               <h3 class="mb-2 text-sm font-semibold">冷却中</h3>
-              <ul class="space-y-1.5 text-sm">
-                <li v-for="c in shown.cooldowns" :key="c.model" class="flex items-baseline gap-3">
-                  <span class="min-w-0 flex-1 truncate">{{ c.model }}</span>
-                  <span class="shrink-0 text-muted-foreground">{{ resultLabel(c.reason) }}</span>
-                  <span class="shrink-0 text-right whitespace-nowrap text-muted-foreground tabular-nums" :title="`到 ${fmtTime(c.until)}`">
-                    {{ fmtRemaining(c.until) }}后恢复
-                  </span>
-                </li>
-              </ul>
+              <div class="overflow-hidden rounded-lg border">
+                <CooldownList :account="shown" />
+              </div>
             </section>
 
             <!-- 调用情况：按每次上游尝试统计 -->

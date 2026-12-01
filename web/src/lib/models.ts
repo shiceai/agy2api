@@ -1,4 +1,4 @@
-import type { Account, ModelInfo } from '@/api/client'
+import type { Account, Cooldown, ModelInfo } from '@/api/client'
 import { groupOf, groupOrder, isPlaceholder, unavailableModels, type Group } from '@/lib/quota'
 
 // 档位后缀（思考强度从低到高），和后端 antigravity.tierOrder 一致。
@@ -78,6 +78,42 @@ export function groupLabel(group: Group, entries: ModelEntry[]): string {
 export function resolvable(models: ModelInfo[] | null | undefined, id: string): boolean {
   const ids = new Set((models ?? []).filter((m) => !isPlaceholder(m.id)).map((m) => m.id))
   return ids.has(id) || tierOrder.some((t) => ids.has(`${id}-${t}`))
+}
+
+// CooldownEntry 是冷却列表里的一个对外模型（分档的家族合成一项）：tiers 是在冷却的档位，全部档位都在冷却时为空；
+// reasons 是冷却原因（去重），until 是最晚恢复的时间，details 是各模型 ID 的冷却明细（悬停看）。
+export interface CooldownEntry {
+  id: string
+  name: string
+  tiers: string[]
+  reasons: string[]
+  until: number
+  details: Cooldown[]
+}
+
+// cooldownGroups 把账号生效中的冷却按对外模型归并（和模型弹窗的口径一致：档位合成一项、内部模型另列）。额度用完时上游
+// 按额度窗口限，同窗口的模型一起冷却，原始记录里各档位、内部模型都各占一条，直接数会远多于客户端能用的模型数。
+// internal 是内部模型和目录里已经没有的模型的冷却。
+export function cooldownGroups(account: Pick<Account, 'models' | 'cooldowns'>): { listed: CooldownEntry[]; internal: Cooldown[] } {
+  const now = Date.now()
+  const active = (account.cooldowns ?? []).filter((c) => c.until > now)
+  const listed: CooldownEntry[] = []
+  const seen = new Set<string>()
+  for (const e of modelCatalog(account.models).listed) {
+    const details = active.filter((c) => e.ids.includes(c.model))
+    if (!details.length) continue
+    details.forEach((c) => seen.add(c.model))
+    const tiers = e.tiers.length && details.length < e.ids.length ? details.map((c) => tierOf(c.model)).filter(Boolean) : []
+    listed.push({
+      id: e.id,
+      name: e.name,
+      tiers: tiers.sort((a, b) => tierOrder.indexOf(a) - tierOrder.indexOf(b)),
+      reasons: [...new Set(details.map((c) => c.reason))],
+      until: Math.max(...details.map((c) => c.until)),
+      details,
+    })
+  }
+  return { listed, internal: active.filter((c) => !seen.has(c.model)).sort((a, b) => a.model.localeCompare(b.model)) }
 }
 
 // ModelOption 是账号页"模型"筛选的一个选项：total 是能用它的账号数（筛出来的条数），enabled 是其中启用的。

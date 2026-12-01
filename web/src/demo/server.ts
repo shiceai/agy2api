@@ -190,6 +190,16 @@ function accountModels(seed: number, low = ''): ModelInfo[] {
     return { ...m, remaining_fraction: frac.get(fam), reset_time: new Date(start + (2 + Math.floor(r() * 4)) * HOUR).toISOString() }
   })
 }
+// geminiWindowUsedUp 模拟 Gemini 额度窗口刚用完（线上 2026-12-01 见过）：上游按额度窗口限，同窗口的模型（各档位、内部模型）
+// 一起冷却到重置；额度快照还剩一点（0.7%），模型列表里显示冷却中。
+function geminiWindowUsedUp(models: ModelInfo[]): Pick<DemoAccount, 'models' | 'cooldowns'> {
+  const reset = start + 84 * MIN
+  const gemini = (id: string) => id.startsWith('gemini') && !id.endsWith('-disabled')
+  return {
+    models: models.map((m) => (gemini(m.id) ? { ...m, remaining_fraction: 0.007, reset_time: new Date(reset).toISOString() } : m)),
+    cooldowns: models.filter((m) => gemini(m.id)).map((m) => ({ model: m.id, until: reset, reason: 'quota_exhausted' })),
+  }
+}
 const userAgent = 'antigravity/hub/2.31.2 (aidev_client; os_type=linux; arch=amd64; cl=1019359392)'
 function newAccount(id: number, email: string, name: string, proxyId: number, extra: Partial<DemoAccount> = {}): DemoAccount {
   return {
@@ -217,7 +227,7 @@ let accounts: DemoAccount[] = [
     group_id: 2, tags: ['新号'],
     models: withoutCarbon(accountModels(3, 'gemini-3.8-flash')), created_at: start - 40 * MIN, synced_at: start - 40 * MIN,
   }),
-  newAccount(4, 'dave@example.com', 'Dave', 3, { group_id: 2, tags: ['美国'] }),
+  newAccount(4, 'dave@example.com', 'Dave', 3, { group_id: 2, tags: ['美国'], ...geminiWindowUsedUp(accountModels(4)) }),
   newAccount(5, 'erin@example.com', 'Erin', 0, {
     status: 'disabled', disabled_reason: 'refresh token 已失效（invalid_grant）', subscription: null,
   }),

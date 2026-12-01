@@ -486,7 +486,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <StatusBadge :enabled="a.status === 'enabled'" />
             <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
-            <CooldownBadge v-if="a.cooldowns?.length" :cooldowns="a.cooldowns" />
+            <CooldownBadge :account="a" />
             <span class="inline-flex min-w-0 items-center gap-0.5"><span v-if="a.group_id" class="shrink-0">分组</span><AccountGroupPicker :account="a" :groups="groups" @changed="load" /></span>
             <button v-if="a.models?.length" type="button" :class="emailLink" @click="modelsOf = a">{{ modelCount(a.models) }} 个模型</button>
             <span v-else>0 个模型</span>
@@ -610,7 +610,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                 <div class="flex flex-col items-center gap-1">
                   <StatusBadge :enabled="a.status === 'enabled'" :reason="a.disabled_reason" />
                   <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
-                  <CooldownBadge v-if="a.cooldowns?.length" :cooldowns="a.cooldowns" />
+                  <CooldownBadge :account="a" />
                 </div>
               </TableCell>
               <!-- 代理：点击改绑 -->
