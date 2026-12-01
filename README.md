@@ -93,6 +93,7 @@ curl http://127.0.0.1:8249/v1beta/models/gemini-3-flash:generateContent \
 
 模型列表（`/v1/models`）和官方客户端一致：分档的模型只列家族名（如 `gemini-4-neon`、`claude-opus-5-5`），档位按请求里的
 思考参数（`reasoning_effort`、`thinkingLevel` 等）选，没给时用"设置 → 思考档位"的默认档；带档位的名字（如 `gemini-4-neon-high`）也能直接用。
+不想让下游看到的模型（如 `claude-*`）可以在"设置 → 模型 → 模型列表"里隐藏，按名字照样能调用。
 
 上公网前请看[部署说明](docs/deploy.md)：HTTPS 反向代理、管理端访问限制、备份和升级、卸载，以及手动部署方式。
 各接口的转换规则和限制见[接口说明](docs/api.md)。
@@ -108,14 +109,14 @@ claude
 ```
 
 - Claude Code 发来的官方模型名（如 `claude-sonnet-5-5`，或带日期、`[1m]` 的写法）按模型别名映射到号池里的模型；后台小任务用的
-  Haiku 默认映射到 `claude-sonnet-5-5-low`，可以在管理端"设置 → 模型别名"里改。
+  Haiku 默认映射到 `claude-sonnet-5-5-low`，可以在管理端"设置 → 模型 → 模型别名"里改。
 - 也可以直接用号池里的其它模型，包括 Gemini，如 `claude --model gemini-3-flash`。
 - Claude Code 的 WebSearch 由上游的搜索模型代为搜索，返回来源链接和带引用的结果（默认开，可在"设置 → 请求处理"里关掉）；
   Anthropic 的其它服务端工具不支持。
 - Antigravity 上的 Claude 不返回思考过程，Claude Code 里看不到思考内容。
 - **客户端兼容（默认开）**：上游会识别写在系统提示里的 Claude Code、Codex 等客户端特征，返回伪装成额度耗尽的 429。
   网关默认把客户端的 system 降为开头的一条用户消息（上游只检查系统提示、不看对话内容）即可放行，代价是客户端 system
-  从 system 级降到 user 级、可能略改模型遵循方式。可在"设置 → 模型别名 → 客户端兼容"里关掉。
+  从 system 级降到 user 级、可能略改模型遵循方式。可在"设置 → 模型 → 客户端兼容"里关掉。
 
 ## 在 Codex 中使用
 
@@ -154,7 +155,7 @@ print(resp.choices[0].message.content)
 ```
 
 - 支持流式（含 `stream_options.include_usage`）、工具调用、图片（data URL；http 地址要在"设置 → 请求处理"里打开远程图片内联）、
-  `reasoning_effort`。客户端用的模型名不在号池里时，可以在"设置 → 模型别名"里加规则映射。
+  `reasoning_effort`。客户端用的模型名不在号池里时，可以在"设置 → 模型 → 模型别名"里加规则映射。
 - 思考内容放在 `reasoning_content` 字段（不是 OpenAI 的标准字段，Cherry Studio 等客户端会显示），可以在"设置 → 请求处理"里关掉。
 - 生图模型（`gemini-3.1-flash-image`）的图片放在 `message.images`（流式 `delta.images`），是 data URL（OpenRouter 的写法）。
 - `response_format` 的 `json_schema` 对 Gemini 模型生效；`json_object` 上游不强制，靠提示词；Claude 模型不支持结构化输出（上游报 400）。

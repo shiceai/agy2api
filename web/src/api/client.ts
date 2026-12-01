@@ -101,7 +101,7 @@ export interface Session {
   update?: string
 }
 
-// --- 模型别名（设置页"模型别名"） ---
+// --- 模型别名（设置页"模型"标签） ---
 export interface ModelAliasSettings {
   use_presets: boolean
   // rules 是自定义规则：每行一条 别名 => 目标，别名可以用 * 通配，# 开头是注释。
@@ -114,6 +114,15 @@ export interface AliasRule {
 export interface ModelAliasResponse {
   settings: ModelAliasSettings
   presets: AliasRule[]
+}
+// ModelListSettings 是对外模型列表的设置：hidden 是隐藏规则，每行一个完整模型名或带 * 的通配，# 开头是注释。
+export interface ModelListSettings {
+  hidden: string
+}
+// ModelListResponse 带上号池对外列出的模型（不管隐藏规则），管理端预览和点选用。
+export interface ModelListResponse {
+  settings: ModelListSettings
+  models: { id: string; name: string }[]
 }
 // AliasTestResult 是试解析的结果：target 是交给号池的名字，rule 是命中的规则（没走规则时为 null），
 // resolved 是按家族和档位最终用的模型（号池里没有时不出现）。

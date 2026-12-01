@@ -1,6 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { api, errorMessage, type AliasTestResult, type AnthropicCompatResponse, type ModelAliasResponse, type ModelAliasSettings } from '@/api/client'
+import { EyeOff } from '@lucide/vue'
+import {
+  api,
+  errorMessage,
+  type AliasTestResult,
+  type AnthropicCompatResponse,
+  type ModelAliasResponse,
+  type ModelAliasSettings,
+  type ModelListResponse,
+  type ModelListSettings,
+} from '@/api/client'
+import { cn } from '@/lib/utils'
 import { toastError } from '@/lib/toast'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -14,13 +25,18 @@ import SettingRow from './SettingRow.vue'
 import UnsavedBar from './UnsavedBar.vue'
 import { Button } from '@/components/ui/button'
 
-// 设置页"模型别名"标签：客户端用的模型名（Claude Code 的官方名等）不在号池里时，按规则换成号池里的模型。
-// 所有接口都生效。右边的"试一下"按已保存的规则解析。
+// 设置页"模型"标签：模型别名（客户端用的模型名不在号池里时，按规则换成号池里的模型，所有接口都生效，"试一下"按已保存
+// 的规则解析）、对外模型列表里隐藏的模型、客户端兼容。别名和隐藏规则共用下面的保存条，客户端兼容切换即保存。
 const form = ref<ModelAliasSettings | null>(null)
 const presets = ref<ModelAliasResponse['presets']>([])
 const saved = ref('')
 const loadError = ref('')
 const saving = ref(false)
+
+// 对外模型列表：隐藏规则（list）和号池对外列出的模型（不管规则，预览和点选用）。
+const list = ref<ModelListSettings | null>(null)
+const listSaved = ref('')
+const publicModels = ref<ModelListResponse['models']>([])
 
 const testModel = ref('claude-haiku-5-5')
 const testing = ref(false)
@@ -30,26 +46,62 @@ const result = ref<AliasTestResult | null>(null)
 const systemAsUser = ref(true)
 const savingCompat = ref(false)
 
-const dirty = computed(() => !!form.value && JSON.stringify(form.value) !== saved.value)
+const aliasDirty = computed(() => !!form.value && JSON.stringify(form.value) !== saved.value)
+const listDirty = computed(() => !!list.value && JSON.stringify(list.value) !== listSaved.value)
+const dirty = computed(() => aliasDirty.value || listDirty.value)
 
 function apply(res: ModelAliasResponse) {
   form.value = { ...res.settings }
   presets.value = res.presets ?? []
   saved.value = JSON.stringify(res.settings)
 }
+function applyList(res: ModelListResponse) {
+  list.value = { ...res.settings }
+  listSaved.value = JSON.stringify(res.settings)
+  publicModels.value = res.models ?? []
+}
 
 onMounted(async () => {
   try {
-    const [aliases, compat] = await Promise.all([
+    const [aliases, models, compat] = await Promise.all([
       api.get<ModelAliasResponse>('/api/admin/settings/model-aliases'),
+      api.get<ModelListResponse>('/api/admin/settings/model-list'),
       api.get<AnthropicCompatResponse>('/api/admin/settings/anthropic-compat'),
     ])
     apply(aliases)
+    applyList(models)
     systemAsUser.value = compat.settings.system_as_user
   } catch (e) {
     loadError.value = errorMessage(e)
   }
 })
+
+// 隐藏规则的预览和点选，规则和服务端一样：每行一个完整模型名或带 * 的通配，# 开头是注释，不分大小写。
+const escapeRe = (x: string) => x.replace(/[.+?^${}()|[\]\\]/g, (c) => '\\' + c)
+const globMatch = (pattern: string, s: string) => new RegExp('^' + pattern.split('*').map(escapeRe).join('.*') + '$').test(s)
+const hiddenRules = computed(() =>
+  (list.value?.hidden ?? '')
+    .split('\n')
+    .map((l) => l.trim().toLowerCase())
+    .filter((l) => l && !l.startsWith('#')),
+)
+// hiddenBy 返回隐藏这个模型的第一条规则，没被隐藏时为空。
+const hiddenBy = (id: string) => hiddenRules.value.find((p) => globMatch(p, id.toLowerCase())) ?? ''
+const hiddenCount = computed(() => publicModels.value.filter((m) => hiddenBy(m.id)).length)
+// 点一个模型：列着的加一行它的完整名字；被它自己那行隐藏的删掉那行；被通配规则隐藏的要改规则，点了不动。
+function toggleModel(id: string) {
+  if (!list.value) return
+  const rule = hiddenBy(id)
+  if (!rule) {
+    const text = list.value.hidden
+    list.value.hidden = text && !text.endsWith('\n') ? `${text}\n${id}` : `${text}${id}`
+  } else if (rule === id.toLowerCase()) {
+    list.value.hidden = list.value.hidden
+      .split('\n')
+      .filter((l) => l.trim().toLowerCase() !== rule)
+      .join('\n')
+  }
+}
 
 // 兼容开关切换即保存；失败回滚。
 async function setCompat(value: boolean) {
@@ -65,14 +117,25 @@ async function setCompat(value: boolean) {
   }
 }
 
+// 保存改过的部分（别名、隐藏规则各自保存，一边失败不影响另一边）。
 async function save() {
-  if (!form.value) return
   saving.value = true
   try {
-    apply(await api.put<ModelAliasResponse>('/api/admin/settings/model-aliases', form.value))
-    result.value = null // 规则变了，之前的试解析结果作废
-  } catch (e) {
-    toastError('保存模型别名失败', e)
+    if (aliasDirty.value && form.value) {
+      try {
+        apply(await api.put<ModelAliasResponse>('/api/admin/settings/model-aliases', form.value))
+        result.value = null // 规则变了，之前的试解析结果作废
+      } catch (e) {
+        toastError('保存模型别名失败', e)
+      }
+    }
+    if (listDirty.value && list.value) {
+      try {
+        applyList(await api.put<ModelListResponse>('/api/admin/settings/model-list', list.value))
+      } catch (e) {
+        toastError('保存模型列表失败', e)
+      }
+    }
   } finally {
     saving.value = false
   }
@@ -80,6 +143,7 @@ async function save() {
 
 function discard() {
   form.value = JSON.parse(saved.value)
+  list.value = JSON.parse(listSaved.value)
 }
 
 async function test() {
@@ -150,6 +214,56 @@ async function test() {
           <dd v-if="result.resolved" class="wrap-anywhere">{{ result.resolved }}</dd>
           <dd v-else class="text-destructive">号池里没有这个模型</dd>
         </dl>
+      </SettingCard>
+
+      <SettingCard v-if="list" title="模型列表" description="下游获取模型列表时不列这些模型，按名字照样能调用">
+        <template #info>
+          <p>对 Gemini、Anthropic、OpenAI 三种格式的模型列表都生效；按名字查单个模型和调用都不受影响，管理端照常显示全部模型。</p>
+          <p>写通配规则（如 claude-*）时，以后上游新加的同类模型也一起隐藏。想让某个密钥用不了某些模型，在密钥的"允许的模型"里限制。</p>
+        </template>
+        <Field class="pb-4">
+          <FieldLabel for="hidden-models">隐藏的模型</FieldLabel>
+          <Textarea
+            id="hidden-models"
+            v-model="list.hidden"
+            rows="4"
+            spellcheck="false"
+            class="text-[13px]"
+            placeholder="claude-*&#10;gemini-3.1-flash-image"
+          />
+          <FieldDescription>每行一个完整模型名，或用 * 通配；# 开头是注释</FieldDescription>
+        </Field>
+        <!-- 号池对外列出的模型：被隐藏的虚线框、灰字带图标。点一下把它的完整名字加进或移出规则，被通配规则隐藏的要改规则 -->
+        <div class="space-y-2 pt-4">
+          <div class="flex items-baseline justify-between gap-3 text-sm">
+            对外模型
+            <span class="text-xs text-muted-foreground tabular-nums">隐藏 {{ hiddenCount }} 个，列出 {{ publicModels.length - hiddenCount }} 个</span>
+          </div>
+          <p v-if="!publicModels.length" class="text-xs text-muted-foreground">号池里还没有模型目录</p>
+          <div class="flex flex-wrap gap-1.5">
+            <template v-for="m in publicModels" :key="m.id">
+              <button
+                v-for="rule in [hiddenBy(m.id)]"
+                :key="rule"
+                type="button"
+                :class="
+                  cn(
+                    'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                    !rule && 'cursor-pointer hover:bg-muted',
+                    rule && 'border-dashed text-muted-foreground',
+                    rule === m.id.toLowerCase() && 'cursor-pointer hover:text-foreground',
+                    rule && rule !== m.id.toLowerCase() && 'cursor-default',
+                  )
+                "
+                :title="!rule ? `点击隐藏 ${m.name}` : rule === m.id.toLowerCase() ? `已隐藏，点击恢复列出` : `由 ${rule} 隐藏，要列出得改这条规则`"
+                @click="toggleModel(m.id)"
+              >
+                <EyeOff v-if="rule" class="size-3" />
+                {{ m.id }}
+              </button>
+            </template>
+          </div>
+        </div>
       </SettingCard>
 
       <SettingCard title="客户端兼容" description="把客户端 system 降为用户消息，绕过上游对 Claude Code、Codex 的拦截">

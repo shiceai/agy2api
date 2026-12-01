@@ -51,7 +51,7 @@ const version = useVersion()
     <div ref="tabBar" class="-mx-4 scroll-px-4 overflow-x-auto px-4 [scrollbar-width:none] lg:mx-0 lg:px-0 [&::-webkit-scrollbar]:hidden">
       <TabsList>
         <TabsTrigger value="tiers">思考档位</TabsTrigger>
-        <TabsTrigger value="aliases">模型别名</TabsTrigger>
+        <TabsTrigger value="aliases">模型</TabsTrigger>
         <TabsTrigger value="scheduling">账号调度</TabsTrigger>
         <TabsTrigger value="warmup">预热节奏</TabsTrigger>
         <TabsTrigger value="client-filter">客户端过滤</TabsTrigger>

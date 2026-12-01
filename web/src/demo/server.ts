@@ -810,6 +810,25 @@ const aliasPresets = [
 let aliasSettings = { use_presets: true, rules: '' }
 const aliasView = () => ({ settings: aliasSettings, presets: aliasPresets })
 const escapeRegExp = (x: string) => x.replace(/[.+?^${}()|[\]\\]/g, (c) => '\\' + c)
+// 对外模型列表的隐藏规则（演示站只存在内存里）；对外模型取目录里列出的（分档的合成家族名）。
+let modelListSettings = { hidden: '' }
+const modelListView = () => {
+  const seen = new Map<string, string>()
+  for (const m of catalog.models) {
+    if (!m.listed) continue
+    const id = m.family || m.id
+    if (!seen.has(id)) seen.set(id, m.family_display_name || m.display_name || id)
+  }
+  return { settings: modelListSettings, models: [...seen].sort((a, b) => a[0].localeCompare(b[0])).map(([id, name]) => ({ id, name })) }
+}
+on('GET', '/settings/model-list', modelListView)
+on('PUT', '/settings/model-list', (_m, _q, b) => {
+  const hidden = String(b.hidden ?? '')
+  const bad = hidden.split('\n').findIndex((l) => !l.trim().startsWith('#') && /\S\s+\S/.test(l.trim()))
+  if (bad >= 0) fail(400, `第 ${bad + 1} 行不能有空格：每行写一个模型名或通配规则`)
+  modelListSettings = { hidden }
+  return modelListView()
+})
 on('GET', '/settings/model-aliases', aliasView)
 on('PUT', '/settings/model-aliases', (_m, _q, b) => {
   aliasSettings = { use_presets: b.use_presets !== false, rules: String(b.rules ?? '') }

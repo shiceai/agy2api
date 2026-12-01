@@ -104,6 +104,8 @@ func (s *Service) Router() http.Handler {
 		r.Get("/settings/model-aliases", s.adminGetModelAliases)
 		r.Put("/settings/model-aliases", s.adminUpdateModelAliases)
 		r.Post("/settings/model-aliases/test", s.adminTestModelAlias)
+		r.Get("/settings/model-list", s.adminGetModelList)
+		r.Put("/settings/model-list", s.adminUpdateModelList)
 		r.Get("/settings/anthropic-compat", s.adminGetAnthropicCompat)
 		r.Put("/settings/anthropic-compat", s.adminUpdateAnthropicCompat)
 		r.Get("/settings/request-handling", s.adminGetRequestHandling)

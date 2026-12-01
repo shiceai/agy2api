@@ -51,7 +51,7 @@ export function buildClients(base: string, key: string, model: string): GuideCli
         { label: 'PowerShell', code: `$env:ANTHROPIC_BASE_URL = "${base}"\n$env:ANTHROPIC_AUTH_TOKEN = "${k}"\nclaude` },
       ],
       notes: [
-        `Claude Code 发来的官方模型名按"设置 → 模型别名"映射到号池里的模型；要用别的模型：claude --model ${model}`,
+        `Claude Code 发来的官方模型名按"设置 → 模型 → 模型别名"映射到号池里的模型；要用别的模型：claude --model ${model}`,
         '上游会拦截 Claude Code 的系统提示，网关默认把它降为用户消息（"客户端兼容"），不用另外设置。',
       ],
     },
@@ -83,7 +83,7 @@ export function buildClients(base: string, key: string, model: string): GuideCli
       ],
       notes: [
         '思考内容放在 reasoning_content 字段，可以在"设置 → 请求处理"里关掉。',
-        '客户端用的模型名不在号池里时，在"设置 → 模型别名"里加规则映射。',
+        '客户端用的模型名不在号池里时，在"设置 → 模型 → 模型别名"里加规则映射。',
       ],
     },
     {

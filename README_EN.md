@@ -119,7 +119,8 @@ curl http://127.0.0.1:8249/v1beta/models/gemini-3-flash:generateContent \
 The model list (`/v1/models`) matches the official client: models with thinking tiers are listed once by family name (such as
 `gemini-4-neon` or `claude-opus-5-5`), and the tier follows the request's thinking parameters (`reasoning_effort`,
 `thinkingLevel` and so on), falling back to the default tier under Settings -> Thinking tiers. Tiered names (such as
-`gemini-4-neon-high`) work as well.
+`gemini-4-neon-high`) work as well. Models you do not want downstream clients to see (such as `claude-*`) can be hidden
+from the list under Settings -> Models -> Model list; they can still be called by name.
 
 Before exposing it to the internet, read the [deployment guide](docs/deploy.md) (in Chinese): HTTPS reverse proxy,
 admin access control, backup and upgrade, uninstalling, and manual deployment. The conversion rules and limits of each
@@ -137,7 +138,7 @@ claude
 
 - Official model names sent by Claude Code (such as `claude-sonnet-5-5`, with or without a date or `[1m]`) are mapped to models
   in the pool by model aliases; Haiku, used for background tasks, maps to `claude-sonnet-5-5-low` by default and can be
-  changed under Settings → Model aliases in the admin console.
+  changed under Settings → Models → Model aliases in the admin console.
 - Other models in the pool work too, including Gemini, e.g. `claude --model gemini-3-flash`.
 - Claude Code's WebSearch is carried out by the upstream search model and returns source links and cited results (on by
   default, can be turned off under Settings → Request handling); Anthropic's other server tools are not supported.
@@ -146,7 +147,7 @@ claude
   in the system prompt and returns a 429 that looks like quota exhaustion. The gateway moves the client's system into a leading
   user message (only the system prompt is inspected, not the conversation), which gets the request through; the cost is
   that the client's system drops from system to user level and may slightly change how the model follows it. Turn it off
-  under Settings -> Model aliases -> Client compatibility.
+  under Settings -> Models -> Client compatibility.
 
 ## Use with Codex
 
@@ -188,7 +189,7 @@ print(resp.choices[0].message.content)
 
 - Supports streaming (including `stream_options.include_usage`), tool calls, images (data URLs; http URLs need remote
   image inlining turned on under Settings -> Request handling) and `reasoning_effort`. When a client uses model names
-  that are not in the pool, map them with rules under Settings -> Model aliases.
+  that are not in the pool, map them with rules under Settings -> Models -> Model aliases.
 - Thinking content is returned in the `reasoning_content` field (not part of the OpenAI standard; Cherry Studio and other
   clients display it). Turn it off under Settings -> Request handling.
 - Images from the image model (`gemini-3.1-flash-image`) are returned in `message.images` (`delta.images` when
