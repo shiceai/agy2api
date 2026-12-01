@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -713,7 +714,7 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 		}
 		// 不带原因码、不带恢复时间的 429 凑够 rejectedAccounts 个账号：按请求本身被上游拒绝处理（见 KindRequestRejected）。
 		if rejectedCandidate(r.pool, lease, ue, d, now) {
-			rejected = append(rejected, rejectedTry{accountID: lease.Account.ID, model: lease.Model, until: until, attempt: len(tr.attempts) - 1})
+			rejected = append(rejected, rejectedTry{accountID: lease.Account.ID, models: cooledModels(lease.Account, lease.Model, ue.Kind), until: until, attempt: len(tr.attempts) - 1})
 			if n := distinctAccounts(rejected); n >= rejectedAccounts {
 				r.relaxRejected(ctx, rejected, tr)
 				log.WarnContext(ctx, "多个账号都对这个请求返回不带原因的 429，按请求本身被上游拒绝处理，不再换号",
@@ -818,7 +819,8 @@ func firstFrame(up *antigravity.Response, stream bool) (io.Reader, error) {
 	}
 }
 
-// applyDecision 执行决定里对账号的处理：冷却或停用。返回实际施加的冷却时长和截止时间（没冷却时为零值）。
+// applyDecision 执行决定里对账号的处理：冷却（出错的模型连同它的其它档位，见 cooledModels）或停用。返回实际施加的
+// 冷却时长和截止时间（没冷却时为零值）。
 func (r *Relay) applyDecision(ctx context.Context, account *pool.Account, model string, ue antigravity.UpstreamError, d decision, p Policy) (time.Duration, time.Time) {
 	id := account.ID
 	if d.disable != "" {
@@ -837,15 +839,26 @@ func (r *Relay) applyDecision(ctx context.Context, account *pool.Account, model 
 	}
 	var until time.Time
 	if cooldown > 0 {
-		models := []string{model}
-		// 额度按窗口算：同窗口的其它模型一起冷却，不再挨个撞 429。额度恢复后由 ReconcileCooldowns 一起解除。
-		if ue.Kind == antigravity.KindQuotaExhausted {
-			models = append(models, account.SharedQuota(model)...)
-		}
+		models := cooledModels(account, model, ue.Kind)
 		until = time.Now().Add(cooldown)
 		r.pool.Cooldown(ctx, id, until, string(ue.Kind), models...)
 	}
 	return cooldown, until
+}
+
+// cooledModels 返回一次冷却要冷却的模型：出错的模型和它同一模型的其它档位（各档位共用额度，上游限流也按模型算，
+// 只冷却一档时其它档位发过去照样撞上，见 pool.Account.Siblings）；额度耗尽时再加上同一额度窗口的其它模型，不再挨个撞
+// 429，额度恢复后由 ReconcileCooldowns 一起解除。去重，出错的模型在最前。
+func cooledModels(account *pool.Account, model string, kind antigravity.ErrorKind) []string {
+	models := append([]string{model}, account.Siblings(model)...)
+	if kind == antigravity.KindQuotaExhausted {
+		for _, m := range account.SharedQuota(model) {
+			if !slices.Contains(models, m) {
+				models = append(models, m)
+			}
+		}
+	}
+	return models
 }
 
 // rejectedCandidate 判断一次上游失败是否计入请求被拒：只认不带原因码、不带恢复时间的 429（按内容拒绝的表现），
@@ -859,10 +872,10 @@ func rejectedCandidate(p *pool.Pool, lease *pool.Lease, ue antigravity.UpstreamE
 	return !ok || rem > 0
 }
 
-// rejectedTry 是这次请求里一次可能是请求被拒的 429：哪个账号、哪个模型、因它冷却到什么时候、在尝试列表里的位置。
+// rejectedTry 是这次请求里一次可能是请求被拒的 429：哪个账号、冷却了哪些模型、冷却到什么时候、在尝试列表里的位置。
 type rejectedTry struct {
 	accountID int64
-	model     string
+	models    []string // 这次冷却的模型（出错的模型和它的其它档位）
 	until     time.Time
 	attempt   int
 }
@@ -882,7 +895,14 @@ func (r *Relay) relaxRejected(ctx context.Context, rejected []rejectedTry, tr *t
 	to := time.Now().Add(rejectedCooldown)
 	for _, t := range rejected {
 		r.pool.ForgiveRateLimit(t.accountID)
-		if !t.until.IsZero() && r.pool.RelaxCooldown(ctx, t.accountID, t.model, t.until, to, KindRequestRejected) {
+		if t.until.IsZero() {
+			continue
+		}
+		relaxed := false
+		for _, m := range t.models {
+			relaxed = r.pool.RelaxCooldown(ctx, t.accountID, m, t.until, to, KindRequestRejected) || relaxed
+		}
+		if relaxed {
 			tr.attempts[t.attempt].CooldownMs = rejectedCooldown.Milliseconds()
 		}
 	}

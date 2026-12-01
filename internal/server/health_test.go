@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -87,8 +88,16 @@ func TestUpstreamErrorsRewritten(t *testing.T) {
 					t.Fatalf("账号应被停用并带原因：%+v", a)
 				}
 			case "额度耗尽":
-				if len(a.Cooldowns) != 1 || a.Cooldowns[0].Model != "gemini-3-pro-high" || a.Cooldowns[0].Reason != "quota_exhausted" {
-					t.Fatalf("账号列表应显示冷却：%+v", a.Cooldowns)
+				// 出错的档位连同同一模型的其它档位一起冷却。
+				var cooled []string
+				for _, c := range a.Cooldowns {
+					if c.Reason == "quota_exhausted" {
+						cooled = append(cooled, c.Model)
+					}
+				}
+				slices.Sort(cooled)
+				if !slices.Equal(cooled, []string{"gemini-3-pro-high", "gemini-3-pro-low"}) {
+					t.Fatalf("账号列表应显示两个档位的冷却：%+v", a.Cooldowns)
 				}
 			}
 		})

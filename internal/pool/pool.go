@@ -14,6 +14,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -171,6 +172,35 @@ func (a *Account) SharedQuota(model string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Siblings 返回账号目录里和 model 同一个模型的其它档位：目录带官方分组时是同一家族的，旧目录没有分组信息时按去掉档位
+// 后缀的名字。同一模型的各档位共用额度，上游限流也按模型算，冷却时一起冷却（见 relay 的 applyDecision）。不分档的
+// 模型、目录里没有的模型返回空。
+func (a *Account) Siblings(model string) []string {
+	key := familyKey(model, a.models[model])
+	if key == "" {
+		return nil
+	}
+	var out []string
+	for id, m := range a.models {
+		if id != model && familyKey(id, m) == key {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// familyKey 是模型所属的分档家族：官方分组的家族名，没有时按档位后缀去掉后的名字；不分档的为空。
+func familyKey(id string, m antigravity.ModelInfo) string {
+	if m.Family != "" {
+		return m.Family
+	}
+	if t := antigravity.TierOf(id); t != "" {
+		return strings.TrimSuffix(id, "-"+t)
+	}
+	return ""
 }
 
 func (a *Account) hasModel(id string) bool {

@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -125,6 +126,32 @@ func TestLimitByTier(t *testing.T) {
 	for _, a := range f.pool.Accounts() {
 		if a.ID == ids["free"] && f.pool.Limit(a) != 9 {
 			t.Fatalf("单独设置的上限应优先：%d", f.pool.Limit(a))
+		}
+	}
+}
+
+// 同一模型的其它档位：带官方分组时按家族（自动分档、监控这类内部变体不算），旧目录按去掉档位后缀的名字；
+// 不分档的、目录里没有的为空。
+func TestSiblings(t *testing.T) {
+	a := NewAccount(&store.Account{ModelsJSON: antigravity.MarshalModels([]antigravity.ModelInfo{
+		{ID: "gemini-4-hydrogen-low", Family: "gemini-4-hydrogen", Listed: true},
+		{ID: "gemini-4-hydrogen-high", Family: "gemini-4-hydrogen", Listed: true},
+		{ID: "gemini-4-hydrogen-xhigh", Family: "gemini-4-hydrogen", Listed: true},
+		{ID: "gemini-4-hydrogen-tiered-high"},
+		{ID: "gemini-4-hydrogen-sonar"},
+		{ID: "gemini-3-flash", Listed: true},
+		{ID: "gemini-2.5-pro-low"},
+		{ID: "gemini-2.5-pro-high"},
+	})})
+	for model, want := range map[string][]string{
+		"gemini-4-hydrogen-low":   {"gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"},
+		"gemini-2.5-pro-high":     {"gemini-2.5-pro-low"},
+		"gemini-4-hydrogen-sonar": nil,
+		"gemini-3-flash":          nil,
+		"gemini-9-low":            nil,
+	} {
+		if got := a.Siblings(model); !slices.Equal(got, want) {
+			t.Errorf("%s 的其它档位应为 %v，实际 %v", model, want, got)
 		}
 	}
 }

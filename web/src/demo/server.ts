@@ -209,7 +209,6 @@ function newAccount(id: number, email: string, name: string, proxyId: number, ex
     created_at: start - between(5, 9) * DAY, weekly_quota: '', quota_summary: null, quota_summary_at: 0, group_id: 0, tags: [], ...extra,
   }
 }
-const sonnet = resolve('claude-sonnet-5-5', 'medium')
 let accounts: DemoAccount[] = [
   newAccount(1, 'alice@example.com', 'Alice', 1, {
     group_id: 1, tags: ['主力', '美国'],
@@ -220,7 +219,10 @@ let accounts: DemoAccount[] = [
     max_concurrency: 5,
     // Claude 和 GPT 的每周额度用完了：重置前选号不选它
     weekly_quota: 'on', quota_summary: weeklySummary(0.8, 0.62, 0.9, 0), quota_summary_at: start - 6 * MIN,
-    cooldowns: [{ model: sonnet, until: start + 4 * MIN, reason: 'rate_limit' }],
+    // Sonnet 瞬时限流：同一模型的各档位一起冷却（和服务端一样）
+    cooldowns: catalog.models
+      .filter((m) => m.family === 'claude-sonnet-5-5')
+      .map((m) => ({ model: m.id, until: start + 4 * MIN, reason: 'rate_limit' })),
   }),
   // 刚导入的新号：打开"设置 → 预热节奏"后账号页显示预热进度
   newAccount(3, 'carol@example.com', 'Carol', 0, {

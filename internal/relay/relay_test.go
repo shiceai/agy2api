@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -479,6 +480,36 @@ func TestUnauthorizedRefreshesToken(t *testing.T) {
 }
 
 // 冷却按"账号 × 模型"生效：冷却中的账号不再接这个模型的请求，同族其它模型不受影响。
+// 一个档位冷却时同一模型的其它档位一起冷却（各档位共用额度，上游也按模型限流），别的模型、内部变体不受影响。
+func TestCooldownCoversTiers(t *testing.T) {
+	for _, code := range []int{429, 503} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			e := newEnv(t, "a", "b")
+			for _, rt := range []string{"a", "b"} {
+				e.setCatalog(rt, "gemini-9-low", "gemini-9-high", "gemini-9-tiered-high", "gemini-3-flash")
+			}
+			e.up.script["a"] = []int{code}
+			if _, _, rt, _ := e.generate("gemini-9-low", false); rt != "b" {
+				t.Fatalf("应换到 b，实际 %s", rt)
+			}
+			var cooled []string
+			for _, c := range e.relay.Cooldowns()[e.ids["a"]] {
+				cooled = append(cooled, c.Model)
+			}
+			slices.Sort(cooled)
+			if !slices.Equal(cooled, []string{"gemini-9-high", "gemini-9-low"}) {
+				t.Fatalf("应冷却 gemini-9 的两个档位，实际 %v", cooled)
+			}
+			if got := e.servedBy("gemini-9-high", 3); got["a"] != 0 {
+				t.Fatalf("同一模型的其它档位冷却中不应再选 a，实际 %v", got)
+			}
+			if got := e.servedBy("gemini-3-flash", 4); got["a"] == 0 || got["b"] == 0 {
+				t.Fatalf("别的模型不受影响，应在两个账号间轮询，实际 %v", got)
+			}
+		})
+	}
+}
+
 func TestCooldownByModel(t *testing.T) {
 	for _, code := range []int{429, 503} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
