@@ -41,13 +41,12 @@ const catalogFixture = `{
 }`
 
 // wantPublic 是 catalogFixture 对外列出的模型：选择器和辅助用途里的，分档的合成家族名（显示名用家族的）；
-// 旧名字、自动分档变体、补全模型不列。
+// 旧名字、自动分档变体、补全模型不列，选择器里的调度模型（Orchestrator）也不列。
 const wantPublic = "[claude-opus-5-5=Claude Opus 5.5|claude-opus-5-5-medium " +
 	"gemini-3-flash=Gemini 3 Flash " +
 	"gemini-3.1-flash-image=Gemini 3.1 Flash Image " +
 	"gemini-3.5-flash-lite=Gemini 3.5 Flash Lite " +
-	"gemini-4-neon=Gemini 4 Neon|gemini-4-neon-high|gemini-4-neon-low|gemini-4-neon-xhigh " +
-	"gemini-pro-orchestrator=Orchestrator (Carbon)]"
+	"gemini-4-neon=Gemini 4 Neon|gemini-4-neon-high|gemini-4-neon-low|gemini-4-neon-xhigh]"
 
 // parseCatalogFixture 按 FetchAvailableModels 的做法解析目录：去掉内部模型，标出对外列出的，按 ID 排序。
 func parseCatalogFixture(t *testing.T) []ModelInfo {

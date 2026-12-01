@@ -250,20 +250,17 @@
     {
       "id": "gemini-pro-orchestrator",
       "display_name": "Orchestrator (Carbon)",
-      "supports_thinking": true,
-      "listed": true
+      "supports_thinking": true
     },
     {
       "id": "gemini-pro-orchestrator-argon",
       "display_name": "Orchestrator (Argon)",
-      "supports_thinking": true,
-      "listed": true
+      "supports_thinking": true
     },
     {
       "id": "gemini-pro-orchestrator-neon",
       "display_name": "Orchestrator (Neon)",
-      "supports_thinking": true,
-      "listed": true
+      "supports_thinking": true
     },
     {
       "id": "gpt-oss-120b-medium",

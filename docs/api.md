@@ -7,10 +7,11 @@
 `/v1/models`（三种接口共用，按请求头区分格式）列出的模型和官方客户端一致，取自上游模型目录里给官方客户端用的信息：
 
 - 模型选择器里的模型。分档的模型（官方分组里同一家族的 Low、Medium、High、XHigh）合成一个家族名，如 `gemini-4-neon`、
-  `claude-opus-5-5`，显示名用家族的（Gemini 4 Neon）；不分档的照原名，如 Orchestrator、`gpt-oss-120b-medium`。
+  `claude-opus-5-5`，显示名用家族的（Gemini 4 Neon）；不分档的照原名，如 `gpt-oss-120b-medium`。选择器里的调度模型
+  （Orchestrator (Argon)、Orchestrator (Carbon)、Orchestrator (Neon)，`gemini-pro-orchestrator*`）不列出。
 - 官方客户端辅助用途的模型：`gemini-3-flash`（命令）、`gemini-3.5-flash-lite`（网页搜索、提交信息）、`gemini-3.1-flash-image`（生图）。
 - 其余的不列出：旧名字（如 `gemini-2.5-flash`，上游指向 Gemini 3.5 Flash Lite）、自动分档和监控用的变体（`*-tiered*`、
-  `gemini-4-hydrogen-sonar`）、编辑器补全模型（`tab_*`）等。它们和各档位的名字（如 `gemini-4-neon-high`）一样照样能调用，
+  `gemini-4-hydrogen-sonar`）、编辑器补全模型（`tab_*`）等。它们和调度模型、各档位的名字（如 `gemini-4-neon-high`）一样照样能调用，
   只是不保证能当普通模型用。
 - 账号的模型目录还没刷新到带这些信息时（刚升级上来），列出目录里的全部模型。各账号的目录取并集。
 - API Key 限制了模型时只列允许的；允许了家族名就列家族，只允许了其中某些档位（如 `gemini-4-neon-high`）就列这些档位。

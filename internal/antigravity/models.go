@@ -3,6 +3,7 @@ package antigravity
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -20,7 +21,7 @@ type ModelInfo struct {
 	RemainingFraction *float64 `json:"remaining_fraction,omitempty"`
 	ResetTime         string   `json:"reset_time,omitempty"`
 	// Listed 为真时出现在对外的模型列表里：官方客户端的模型选择器（agentModelSorts）或辅助用途（命令、网页搜索、
-	// 提交信息、生图等）里有它。见 PublicModels。
+	// 提交信息、生图等）里有它，调度模型除外（见 isOrchestrator）。见 PublicModels。
 	Listed bool `json:"listed,omitempty"`
 	// Family 是官方分组（groupedModels）里的家族名，如 gemini-4-neon-high 的 gemini-4-neon；对外列表用家族名
 	// 代替各档位。FamilyDisplayName 是家族的显示名（如 Gemini 4 Neon）。
@@ -93,12 +94,19 @@ func (r *fetchModelsResponse) markListed(models []ModelInfo) {
 		}
 	}
 	for i := range models {
-		models[i].Listed = listed[models[i].ID]
+		models[i].Listed = listed[models[i].ID] && !isOrchestrator(models[i].ID)
 		models[i].WebSearch = search[models[i].ID]
 		if f, ok := families[models[i].ID]; ok {
 			models[i].Family, models[i].FamilyDisplayName = f.name, f.display
 		}
 	}
+}
+
+// isOrchestrator 报告模型是不是官方客户端的调度模型（gemini-pro-orchestrator、-argon、-neon 等，显示名
+// Orchestrator (…)，多代理模式里规划和分派用）。官方模型选择器里有它们，但按维护者要求不对外列出（2026-12-01）；
+// 和其它没列出的模型一样，按 ID 照样能调用。
+func isOrchestrator(id string) bool {
+	return slices.Contains(strings.Split(strings.ToLower(id), "-"), "orchestrator")
 }
 
 // FetchAvailableModels 取账号的模型目录与额度快照。
