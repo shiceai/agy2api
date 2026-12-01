@@ -137,7 +137,7 @@ func (c *converter) messages(msgs []any) ([]any, error) {
 			geminiRole = "model"
 		case "system", "developer":
 			// Claude Code 会在对话中间插 system 消息（提醒之类）：转成用户消息里的 <system-reminder> 文本，
-			// 和它自己放在用户消息里的提醒一个写法（CLIProxyAPI 也这样处理）。
+			// 和它自己放在用户消息里的提醒一个写法。
 			if parts := c.system(msg["content"]); len(parts) > 0 {
 				texts := make([]string, len(parts))
 				for k, p := range parts {

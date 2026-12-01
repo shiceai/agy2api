@@ -9,8 +9,8 @@ import (
 )
 
 // 每周额度：retrieveUserQuotaSummary 返回按组分的额度，每组有 5 小时和每周等窗口。fetchAvailableModels 的单模型
-// 额度只反映 5 小时窗口，每周额度只能从这里拿。参考项目 gcl2api-plus、codex2api 都调它，官方客户端本地服务也有
-// 这个接口，但手头的官方客户端抓包里没见过它发出这个请求，所以默认不调，由管理端按账号开启（见 relay 的后台刷新）。
+// 额度只反映 5 小时窗口，每周额度只能从这里拿。官方客户端本地服务也有这个接口，但手头的官方客户端抓包里没见过它
+// 发出这个请求，所以默认不调，由管理端按账号开启（见 relay 的后台刷新）。
 
 // QuotaSummary 是账号的分组额度。
 type QuotaSummary struct {

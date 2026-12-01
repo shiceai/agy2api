@@ -45,7 +45,7 @@ func dropTrailingModelTurns(inner map[string]any) {
 }
 
 // appendUserTurn 在对话以模型消息结尾时补一条只有一个空格的用户消息，模型接着它上一条回复往下写（2026-11-29
-// 实测：补空格、"."、"Continue." 都放行，模型都接着写；空文本不行，上游照样报错，CLIProxyAPI 补的就是空文本）。
+// 实测：补空格、"."、"Continue." 都放行，模型都接着写；空文本不行，上游照样报错）。
 // 用空格是不往对话里加词。最后一条模型消息带工具调用或工具结果时不补：调用要等结果、结果该在用户消息里，
 // 补了也不对，交给上游报错。
 func appendUserTurn(inner map[string]any) {

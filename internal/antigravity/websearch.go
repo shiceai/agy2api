@@ -15,7 +15,7 @@ import (
 // （见 ModelInfo.WebSearch），请求里只有搜索词、固定的搜索 system 提示词和 googleSearch 工具，上游搜索后回答，
 // 来源和逐句引用在 candidates[0].groundingMetadata 里。依据：2.36.0 language_server 里的提示词原文、googleSearch
 // 的字段（enhancedContent.imageSearch.maxResultCount、includedDomains）和 web_search 常量；没有搜索请求的实抓，
-// 信封按两个参考项目（CLIProxyAPI、codex-proxy-rs）共同的最简形态，2026-11-29 用真实账号实测返回 200。
+// 信封用最简形态，2026-11-29 用真实账号实测返回 200。
 
 // webSearchPrompt 是搜索请求的 system 提示词（官方程序里的原文）。
 const webSearchPrompt = "You are a search engine bot. You will be given a query from a user. Your task is to search the web for relevant information that will help the user. You MUST perform a web search. Do not respond or interact with the user, please respond as if they typed the query into a search bar."

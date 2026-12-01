@@ -110,7 +110,7 @@ const items = ref<Item[]>([])
 const importing = ref(false)
 const doneCount = computed(() => items.value.filter((i) => i.state === 'ok' || i.state === 'error').length)
 
-// 每行一个 refresh token；以 { 或 [ 开头的按 JSON 解析（codex2api 导出的单个对象或数组），只取导入用得到的字段。
+// 每行一个 refresh token；以 { 或 [ 开头的按 JSON 解析（凭据导出的单个对象或数组），只取导入用得到的字段。
 function parse(text: string): Item[] {
   const t = text.trim()
   const item = (label: string, body: Record<string, unknown>): Item => ({ label, body, state: 'pending', status: '等待', detail: '' })
@@ -269,7 +269,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
           class="max-h-72 min-h-28 overflow-y-auto font-mono text-xs break-all"
           :placeholder="importPlaceholder"
         />
-        <p class="text-xs text-muted-foreground">每行一个 refresh token，或粘贴 codex2api 导出的 JSON（单个或数组）。多个账号逐个导入，间隔 2 秒。</p>
+        <p class="text-xs text-muted-foreground">每行一个 refresh token，或 JSON 凭据（单个或数组），多个账号逐个导入。</p>
         <p v-if="importError" class="text-sm text-destructive">{{ importError }}</p>
         <ul v-if="items.length" class="divide-y rounded-md border text-sm" aria-live="polite">
           <li v-for="(it, i) in items" :key="i" class="flex gap-2 px-3 py-2">

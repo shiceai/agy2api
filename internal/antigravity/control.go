@@ -49,7 +49,7 @@ type tierPayload struct {
 	Name                               string `json:"name"`
 	IsDefault                          bool   `json:"isDefault"`
 	UserDefinedCloudaicompanionProject bool   `json:"userDefinedCloudaicompanionProject"`
-	// AvailableCredits 是付费档位上的 AI 积分（codex2api 读同一个字段）。proto3 的 JSON 省略值为 0 的
+	// AvailableCredits 是付费档位上的 AI 积分。proto3 的 JSON 省略值为 0 的
 	// creditAmount，int64 会写成字符串。
 	AvailableCredits []struct {
 		CreditType   string `json:"creditType"`

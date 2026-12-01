@@ -9,8 +9,8 @@ import (
 )
 
 // 封禁后全池暂停（Policy.TOSPause，默认关）：有账号因条款封禁被停用时，整个号池暂停一段时间，期间不选任何账号：
-// 生成请求直接返回 503（记一条用量，分类 KindPoolPaused），计数请求也拒绝，后台额度刷新停下。参考 CLIProxyAPI 的
-// tos-pause-window。暂停截止时间存在 settings 表（poolPauseKey），重启后继续；到时自动结束，管理端可以提前恢复。
+// 生成请求直接返回 503（记一条用量，分类 KindPoolPaused），计数请求也拒绝，后台额度刷新停下。暂停截止时间存在 settings
+// 表（poolPauseKey），重启后继续；到时自动结束，管理端可以提前恢复。
 
 // poolPauseKey 是 settings 里存暂停状态的键。
 const poolPauseKey = "pool_pause"
