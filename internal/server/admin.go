@@ -97,9 +97,11 @@ func (s *Service) accountSnapshot(ctx context.Context) accountSnapshot {
 // subscriptionView 是账号的订阅档位和检查时间。
 type subscriptionView struct {
 	antigravity.Subscription
-	// Downgraded 表示付费档位降到了 Antigravity Starter Quota（订阅可能已失效）。
-	Downgraded bool  `json:"downgraded"`
-	CheckedAt  int64 `json:"checked_at"`
+	// Downgraded 表示从付费档位降到了 Starter（订阅可能已失效），一直是 Starter 的免费账号不算；Tier 是套餐档次
+	// （free、pro、ultra，认不出时为空）。
+	Downgraded bool   `json:"downgraded"`
+	Tier       string `json:"tier"`
+	CheckedAt  int64  `json:"checked_at"`
 }
 
 // cooldownView 是账号某个模型生效中的冷却。
@@ -120,7 +122,7 @@ func (s *Service) toAccountViewWith(a *store.Account, snap accountSnapshot) acco
 	var sub *subscriptionView
 	if a.SubscriptionJSON != "" {
 		parsed := antigravity.UnmarshalSubscription(a.SubscriptionJSON)
-		sub = &subscriptionView{Subscription: parsed, Downgraded: parsed.Downgraded(), CheckedAt: a.SubscriptionCheckedAt}
+		sub = &subscriptionView{Subscription: parsed, Downgraded: parsed.Downgraded(), Tier: parsed.Tier(), CheckedAt: a.SubscriptionCheckedAt}
 	}
 	cds := make([]cooldownView, 0, len(cooldowns[a.ID]))
 	for _, c := range cooldowns[a.ID] {

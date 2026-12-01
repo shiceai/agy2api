@@ -150,7 +150,7 @@ interface DemoAccount extends Omit<Account, 'proxy' | 'in_flight' | 'model_count
 }
 const proSubscription = (): Subscription => ({
   current_tier: 'Antigravity', current_tier_id: 'free-tier', paid_tier: 'Google AI Pro', paid_tier_id: 'g1-pro-tier',
-  credits: 0, downgraded: false, checked_at: start - 3 * HOUR,
+  credits: 0, downgraded: false, tier: 'pro', checked_at: start - 3 * HOUR,
 })
 // weeklySummary 是开了每周额度的账号拉到的分组额度（照 2026-11-26 实抓的格式）。
 function weeklySummary(gemini5h: number, geminiWeek: number, third5h: number, thirdWeek: number): QuotaSummary {
@@ -229,7 +229,12 @@ let accounts: DemoAccount[] = [
   }),
   newAccount(4, 'dave@example.com', 'Dave', 3, { group_id: 2, tags: ['美国'], ...geminiWindowUsedUp(accountModels(4)) }),
   newAccount(5, 'erin@example.com', 'Erin', 0, {
-    status: 'disabled', disabled_reason: 'refresh token 已失效（invalid_grant）', subscription: null,
+    status: 'disabled', disabled_reason: 'refresh token 已失效（invalid_grant）',
+    // 免费账号：付费档位就是 Antigravity Starter Quota，一直是它，不算降档
+    subscription: {
+      current_tier: 'Antigravity', current_tier_id: 'free-tier', paid_tier: 'Antigravity Starter Quota', paid_tier_id: 'free-tier',
+      downgraded: false, tier: 'free', checked_at: start - 5 * HOUR,
+    },
   }),
 ]
 let nextAccountId = 6
@@ -651,7 +656,7 @@ function overview(since: number): Overview {
   for (const r of day) {
     if (!r.account_id) continue
     const a = accounts.find((x) => x.id === r.account_id)
-    const s = byAccount.get(r.account_id) ?? { account_id: r.account_id, name: a ? a.name || a.email : '', email: a?.email ?? '', plan: a?.subscription?.paid_tier || a?.subscription?.current_tier || '', downgraded: !!a?.subscription?.downgraded, requests: 0, errors: 0, total_tokens: 0, last_at: 0, in_flight: lv.in_flight[String(r.account_id)] ?? 0 }
+    const s = byAccount.get(r.account_id) ?? { account_id: r.account_id, name: a ? a.name || a.email : '', email: a?.email ?? '', plan: a?.subscription?.paid_tier || a?.subscription?.current_tier || '', tier: a?.subscription?.tier ?? '', downgraded: !!a?.subscription?.downgraded, requests: 0, errors: 0, total_tokens: 0, last_at: 0, in_flight: lv.in_flight[String(r.account_id)] ?? 0 }
     s.requests++
     if (r.status_code < 200 || r.status_code >= 300) s.errors++
     s.total_tokens += r.total_tokens

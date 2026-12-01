@@ -255,7 +255,7 @@ func (s *Service) syncAccount(ctx context.Context, a *store.Account) (string, er
 	a.Scope = cred.Scope
 	a.UserAgent = cred.UserAgent
 	a.ModelsJSON = antigravity.MarshalModels(res.Models)
-	a.SubscriptionJSON = antigravity.MarshalSubscription(res.Subscription)
+	a.SubscriptionJSON = antigravity.MarshalSubscription(antigravity.CarrySubscription(antigravity.UnmarshalSubscription(a.SubscriptionJSON), res.Subscription))
 	a.SyncedAt = time.Now().UnixMilli()
 	if err := s.store.UpdateAccountSync(ctx, s.enc, a); err != nil {
 		return "", err

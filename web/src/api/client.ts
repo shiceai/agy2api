@@ -272,7 +272,10 @@ export interface AccountGroup {
   created_at: number
   updated_at: number
 }
-// Subscription 是 loadCodeAssist 返回的订阅档位。downgraded 表示付费档位降到了 Antigravity Starter Quota。
+// Tier 是账号的套餐档次（后端 antigravity.Subscription.Tier）：free 含一直是 Starter 的免费账号和降档的，认不出时为空。
+export type Tier = 'free' | 'pro' | 'ultra' | ''
+// Subscription 是 loadCodeAssist 返回的订阅档位。downgraded 表示从付费档位降到了 Antigravity Starter Quota
+// （downgraded_from 是之前的付费档位），一直是 Starter 的免费账号不算；tier 是套餐档次。
 export interface Subscription {
   current_tier?: string
   current_tier_id?: string
@@ -282,6 +285,8 @@ export interface Subscription {
   // 付费档位上的 AI 积分，上游没给时缺省。
   credits?: number
   downgraded: boolean
+  downgraded_from?: string
+  tier?: Tier
   checked_at: number
 }
 // Cooldown 是账号某个模型生效中的冷却；until 为 Unix 毫秒，reason 是分类（rate_limit、quota_exhausted 等）。
@@ -551,12 +556,13 @@ export interface HealthBucket {
   caller: number
 }
 // AccountUsage 是一个账号今日的用量；name 是名称（没有时是邮箱），账号已删除时 name、email 为空；plan 是订阅的
-// 付费档位（如 Google AI Pro，没有时是当前档位，还没检查过为空），downgraded 表示付费档位降到了 Starter。
+// 付费档位（如 Google AI Pro，没有时是当前档位，还没检查过为空），tier 是套餐档次，downgraded 表示从付费档位降到了 Starter。
 export interface AccountUsage {
   account_id: number
   name: string
   email: string
   plan: string
+  tier?: Tier
   downgraded: boolean
   requests: number
   errors: number

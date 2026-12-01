@@ -78,11 +78,55 @@ type Subscription struct {
 	Ineligible []string `json:"ineligible,omitempty"`
 	// Credits 是付费档位上的 AI 积分，上游没给积分时为 nil。
 	Credits *float64 `json:"credits,omitempty"`
+	// DowngradedFrom 是降到 Starter 之前的付费档位（如 Google AI Pro），见 CarrySubscription；没降过档为空。
+	DowngradedFrom string `json:"downgraded_from,omitempty"`
 }
 
-// Downgraded 报告付费档位是否降到了 Antigravity Starter Quota（订阅失效后的降级档）。
-func (s Subscription) Downgraded() bool {
+// Starter 报告付费档位是不是 Antigravity Starter Quota：免费账号的付费档位就是它（ID 为 free-tier），订阅失效的
+// 付费账号也会降到它，两者从这一次的响应里分不出来，要看之前的档位（见 Downgraded）。
+func (s Subscription) Starter() bool {
 	return strings.Contains(strings.ToLower(s.PaidTier+" "+s.PaidTierID), "starter")
+}
+
+// Downgraded 报告账号是不是从付费档位降到了 Starter（订阅可能已失效）。一直是 Starter 的免费账号不算。
+func (s Subscription) Downgraded() bool {
+	return s.Starter() && s.DowngradedFrom != ""
+}
+
+// 账号的套餐档次（Tier）：按档次设默认并发上限，管理端显示。
+const (
+	TierFree  = "free"
+	TierPro   = "pro"
+	TierUltra = "ultra"
+)
+
+// Tier 返回账号的套餐档次：付费档位是 Starter（含降档的）或没有付费档、当前是免费档的为 free，付费档位是 Ultra、
+// Pro 的分别为 ultra、pro；还没检查过订阅或认不出的档位为空。
+func (s Subscription) Tier() string {
+	paid := strings.ToLower(s.PaidTier + " " + s.PaidTierID)
+	switch {
+	case s.Starter() || (strings.TrimSpace(paid) == "" && s.CurrentTierID == "free-tier"):
+		return TierFree
+	case strings.Contains(paid, "ultra"):
+		return TierUltra
+	case strings.Contains(paid, "pro"):
+		return TierPro
+	}
+	return ""
+}
+
+// CarrySubscription 用上次保存的订阅（old）补全这次查到的（fresh）：这次是 Starter 而上次是别的付费档位时记下降档前的
+// 档位，上次已经降档的沿用；这次不是 Starter 时清掉。保存订阅前都要经过它，免费账号（一直是 Starter）才不会被当成降档。
+func CarrySubscription(old, fresh Subscription) Subscription {
+	switch {
+	case !fresh.Starter():
+		fresh.DowngradedFrom = ""
+	case old.PaidTier != "" && !old.Starter():
+		fresh.DowngradedFrom = old.PaidTier
+	default:
+		fresh.DowngradedFrom = old.DowngradedFrom
+	}
+	return fresh
 }
 
 // MarshalSubscription 把订阅信息序列化成存库的 JSON。

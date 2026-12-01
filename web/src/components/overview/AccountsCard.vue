@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { AccountUsage, PoolStatus } from '@/api/client'
 import { fmtAgo, fmtNum, fmtTokens } from '@/lib/utils'
+import { planShort } from '@/lib/plan'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -58,8 +59,8 @@ const rows = computed(() =>
 const more = computed(() => Math.max(0, props.accounts.length - LIMIT))
 const nameOf = (a: AccountUsage) => a.name || `已删除 #${a.account_id}`
 const initialOf = (a: AccountUsage) => (a.name || '#').trim().charAt(0).toUpperCase()
-// 订阅档位简写：Google AI Pro → Pro，Google AI Ultra → Ultra；降到 Starter 时显示"已降档"。
-const planOf = (a: AccountUsage) => (a.downgraded ? '已降档' : a.plan.replace(/^Google AI\s+/i, ''))
+// 订阅档位简写：Google AI Pro → Pro，Google AI Ultra → Ultra，免费账号 → Free；从付费档位降到 Starter 时显示"已降档"。
+const planOf = (a: AccountUsage) => (a.downgraded ? '已降档' : planShort(a.plan, a.tier))
 </script>
 
 <template>

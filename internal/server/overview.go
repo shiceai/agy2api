@@ -39,12 +39,14 @@ type healthBucketView struct {
 }
 
 // accountUsageView 是一个账号今日的用量。Name 是账号名称（没有时是邮箱），账号已删除时 Name、Email 为空；
-// Plan 是订阅的付费档位（没有时是当前档位，还没检查过为空），Downgraded 表示付费档位降到了 Starter。
+// Plan 是订阅的付费档位（没有时是当前档位，还没检查过为空），Tier 是套餐档次（见 antigravity.Subscription.Tier），
+// Downgraded 表示从付费档位降到了 Starter。
 type accountUsageView struct {
 	store.AccountUsageStat
 	Name       string `json:"name"`
 	Email      string `json:"email"`
 	Plan       string `json:"plan"`
+	Tier       string `json:"tier"`
 	Downgraded bool   `json:"downgraded"`
 	InFlight   int    `json:"in_flight"`
 }
@@ -208,7 +210,7 @@ func accountUsage(stats []*store.AccountUsageStat, accounts []*store.Account, in
 			}
 			if a.SubscriptionJSON != "" {
 				sub := antigravity.UnmarshalSubscription(a.SubscriptionJSON)
-				v.Plan, v.Downgraded = sub.PaidTier, sub.Downgraded()
+				v.Plan, v.Tier, v.Downgraded = sub.PaidTier, sub.Tier(), sub.Downgraded()
 				if v.Plan == "" {
 					v.Plan = sub.CurrentTier
 				}

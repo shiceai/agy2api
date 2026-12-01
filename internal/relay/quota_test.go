@@ -199,6 +199,28 @@ func TestDowngradeRecheck(t *testing.T) {
 	}
 }
 
+// 一直是 Starter 的免费账号：首次检查直接保存，不复查，不算降档。
+func TestFreeAccountNotDowngraded(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "rt-free")
+	e.up.catalogs["rt-free"] = []string{"m1"}
+	e.up.paidTier["rt-free"] = "Antigravity Starter Quota"
+	id := e.ids["rt-free"]
+	q := newQuotaRefresher()
+	e.relay.refreshQuotas(ctx, q)
+	a, err := e.store.GetAccount(ctx, e.enc, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := antigravity.UnmarshalSubscription(a.SubscriptionJSON)
+	if sub.PaidTier != "Antigravity Starter Quota" || sub.Downgraded() || sub.Tier() != antigravity.TierFree {
+		t.Fatalf("免费账号应直接保存、不算降档：%+v", sub)
+	}
+	if _, ok := q.recheck[id]; ok {
+		t.Fatal("免费账号不应复查")
+	}
+}
+
 func TestStagger(t *testing.T) {
 	interval := 15 * time.Minute
 	seen := map[time.Duration]bool{}

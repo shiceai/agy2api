@@ -225,7 +225,8 @@ func (r *Relay) refreshAccountQuota(ctx context.Context, a *pool.Account, models
 			return changed, confirming, failure
 		}
 		old := antigravity.UnmarshalSubscription(a.SubscriptionJSON)
-		downgraded := s.Downgraded() && old.PaidTier != "" && !old.Downgraded()
+		s = antigravity.CarrySubscription(old, s)
+		downgraded := s.Downgraded() && !old.Downgraded()
 		if downgraded && !confirming {
 			log.InfoContext(ctx, "查到付费档位是 Starter，稍后复查确认", "paid_tier", s.PaidTier, "previous", old.PaidTier, "recheck_in", downgradeRecheck)
 			return changed, true, failure
