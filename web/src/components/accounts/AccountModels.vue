@@ -10,7 +10,7 @@ import { cn, fmtRemaining, fmtTime } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import DotBadge from '@/components/DotBadge.vue'
 
-// 账号能用的模型（账号详情的"模型"一节）：按额度组（Gemini、Claude · GPT）列出对外的模型，每项是显示名、客户端里
+// 账号能用的模型（模型弹窗的正文）：按额度组（Gemini、Claude · GPT）列出对外的模型，每项是显示名、客户端里
 // 填的名字（点击复制）和档位；额度用完、每周额度用完、冷却中的标出状态和恢复时间，正常的不标。对这个账号不开放的
 // 列在后面，官方客户端内部用的模型默认收起；旧目录分不出内部模型，底部说明。
 const props = defineProps<{ account: Pick<Account, 'models' | 'cooldowns' | 'quota_summary' | 'weekly_quota_on'> }>()

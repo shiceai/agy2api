@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RefreshCw, Stethoscope } from '@lucide/vue'
 import { api, type Account, type AccountGroup, type AccountStats, type Proxy } from '@/api/client'
 import AccountGroupPicker from './AccountGroupPicker.vue'
 import AccountTagsPicker from './AccountTagsPicker.vue'
 import { cn, fmtAgo, fmtDuration, fmtNum, fmtRemaining, fmtShortTime, fmtSpan, fmtTime } from '@/lib/utils'
-import { modelCount } from '@/lib/models'
 import { quotaStale } from '@/lib/quota'
 import { fmtCost } from '@/lib/cost'
 import { resultLabel } from '@/lib/usage'
@@ -14,7 +13,6 @@ import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import HttpStatus from '@/components/HttpStatus.vue'
-import InfoPopover from '@/components/InfoPopover.vue'
 import PlanBadge from '@/components/PlanBadge.vue'
 import QuotaWindowList from '@/components/QuotaWindowList.vue'
 import SegmentedControl from '@/components/SegmentedControl.vue'
@@ -22,13 +20,11 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import UsageDetailDialog from '@/components/usage/UsageDetailDialog.vue'
 import ProbeDialog from './ProbeDialog.vue'
 import AccountProxyPicker from './AccountProxyPicker.vue'
-import AccountModels from './AccountModels.vue'
 
-// 账号详情：在账号列表点邮箱打开（右侧面板，手机上占满）。先是当前状态（额度、能用的模型、冷却），再是所选时间范围内的
+// 账号详情：在账号列表点邮箱打开（右侧面板，手机上占满）。先是当前状态（额度、冷却），再是所选时间范围内的
 // 调用情况（按每次上游尝试统计：次数、成功率、平均耗时、各模型明细、最近错误，错误可打开调用详情），最后是账号信息。
+// 能用的模型不在这里展开，额度底部的"全部模型"触发 models，由账号页打开模型弹窗。
 const account = defineModel<Account | null>('account', { required: true })
-// focus 为 models 时打开后滚到模型一节（额度弹窗里点"全部模型"），滚过去后清空。
-const focus = defineModel<'' | 'models'>('focus', { default: '' })
 // quotaRefresh 是后台刷新额度的间隔（秒），weeklyQuota 是每周额度的全局开关（账号跟随全局时显示）。
 // groups 是账号分组，tagSuggestions 是所有账号上的标签（改标签时联想）。
 const props = defineProps<{
@@ -43,19 +39,11 @@ const props = defineProps<{
   tagSuggestions: string[]
 }>()
 // changed：检测改变了账号状态（冷却、停用、启用），列表要刷新。
-const emit = defineEmits<{ sync: [id: number]; changed: [] }>()
+const emit = defineEmits<{ sync: [id: number]; changed: []; models: [] }>()
 
 // 关闭时保留最后显示的账号，淡出动画里不变空。
 const shown = ref<Account | null>(null)
 watch(account, (a) => a && (shown.value = a), { immediate: true })
-
-const modelsSection = ref<HTMLElement | null>(null)
-watch([focus, modelsSection], async () => {
-  if (focus.value !== 'models' || !modelsSection.value) return
-  await nextTick()
-  modelsSection.value?.scrollIntoView({ block: 'start' })
-  focus.value = ''
-})
 
 type RangeKey = '24h' | '7d'
 const ranges: { value: RangeKey; label: string; ms: number }[] = [
@@ -215,24 +203,7 @@ async function saveConcurrency() {
                 </span>
               </div>
               <div class="overflow-hidden rounded-lg border">
-                <QuotaWindowList :account="shown" :low-quota="lowQuota" hide-unavailable />
-              </div>
-            </section>
-
-            <!-- 能用的模型 -->
-            <section ref="modelsSection" class="scroll-mt-1 py-5">
-              <div class="mb-2 flex items-center justify-between gap-3">
-                <div class="flex items-center gap-0.5">
-                  <h3 class="text-sm font-semibold">模型</h3>
-                  <InfoPopover label="模型">
-                    <p>按客户端里填的名字列出，和对外模型列表一致。分档的模型填家族名时按思考参数或默认档位选档，也能直接填带档位的名字，如 gemini-4-neon-high。</p>
-                    <p>额度用完、冷却中的模型到恢复前不选这个账号，由其它账号接。</p>
-                  </InfoPopover>
-                </div>
-                <span class="text-xs text-muted-foreground">共 {{ modelCount(shown.models) }} 个</span>
-              </div>
-              <div class="overflow-hidden rounded-lg border">
-                <AccountModels :account="shown" />
+                <QuotaWindowList :account="shown" :low-quota="lowQuota" @models="emit('models')" />
               </div>
             </section>
 

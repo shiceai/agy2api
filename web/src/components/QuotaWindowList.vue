@@ -3,21 +3,22 @@ import { computed, ref } from 'vue'
 import { Ban, ChevronRight, TriangleAlert } from '@lucide/vue'
 import type { Account } from '@/api/client'
 import { cn, fmtTime } from '@/lib/utils'
+import { modelCount } from '@/lib/models'
 import { fmtPercent, quotaSections, unavailableModels, weeklyOut, type QuotaRow } from '@/lib/quota'
 import QuotaMeter from './QuotaMeter.vue'
 
 // 额度列表：名称、额度条、剩余、重置时间对齐成列。没拉每周额度时每个推算出的窗口一行；拉到了时上游的每组
 // 一节（组名一行，下面 5 小时、每周各一行）。点组名（或单行）展开它包含的模型。低于避让阈值（lowQuota，百分比）
 // 的带警告图标（选号时 5 小时和每周额度都看），每周额度用完的组重置前不选，底部说明；账号不能用的模型（上游的
-// 占位条目）列在最后，账号详情里模型一节已经列出，传 hideUnavailable 不重复。额度弹窗和账号详情共用。
+// 占位条目）列在说明里；有模型目录时底部是"全部模型"，点击触发 models，由账号页打开模型弹窗。额度弹窗和账号详情共用。
 const props = defineProps<{
   account: Pick<Account, 'models' | 'quota_summary' | 'weekly_quota_on'>
   lowQuota: number
-  hideUnavailable?: boolean
 }>()
+const emit = defineEmits<{ models: [] }>()
 
 const sections = computed(() => quotaSections(props.account))
-const unavailable = computed(() => (props.hideUnavailable ? [] : unavailableModels(props.account.models)))
+const unavailable = computed(() => unavailableModels(props.account.models))
 
 const expanded = ref(new Set<string>())
 function toggle(key: string) {
@@ -109,4 +110,13 @@ const weeklyOutLabels = computed(() => weeklyOut(props.account).map((w) => w.lab
       剩余低于 {{ lowQuota }}% 的模型，选号时先避开这个账号
     </p>
   </template>
+  <button
+    v-if="account.models?.length"
+    type="button"
+    class="flex w-full items-center justify-between gap-3 border-t px-4 py-2 text-left text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+    @click="emit('models')"
+  >
+    全部模型
+    <span class="flex items-center gap-0.5 text-muted-foreground">{{ modelCount(account.models) }} 个<ChevronRight class="size-3.5" /></span>
+  </button>
 </template>

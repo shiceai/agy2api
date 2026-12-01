@@ -43,6 +43,7 @@ import PlanBadge from '@/components/PlanBadge.vue'
 import QuotaSummary from '@/components/QuotaSummary.vue'
 import AddAccountDialog from '@/components/accounts/AddAccountDialog.vue'
 import AccountSheet from '@/components/accounts/AccountSheet.vue'
+import AccountModelsDialog from '@/components/accounts/AccountModelsDialog.vue'
 import AccountProxyPicker from '@/components/accounts/AccountProxyPicker.vue'
 import ProbeDialog from '@/components/accounts/ProbeDialog.vue'
 import AssignProxyDialog from '@/components/accounts/AssignProxyDialog.vue'
@@ -74,12 +75,12 @@ const columnDefs: ColumnDef[] = [
   { key: 'quota', label: '额度', defaultVisible: true },
   { key: 'project', label: '项目', defaultVisible: false },
   { key: 'client', label: '客户端', defaultVisible: false },
-  { key: 'models', label: '模型', defaultVisible: false },
+  { key: 'models', label: '模型', defaultVisible: true },
   { key: 'concurrency', label: '并发', defaultVisible: true },
   { key: 'proxy', label: '代理', defaultVisible: true },
   { key: 'synced', label: '最近同步', defaultVisible: true },
 ]
-const columns = useColumnPrefs('agy2api_accounts_columns_v3', columnDefs)
+const columns = useColumnPrefs('agy2api_accounts_columns_v4', columnDefs)
 // 实时并发：轮询 /api/admin/live，账号列显示"当前 / 上限"。离开页面自动停。
 const live = useLive()
 // 账号此刻进行中的生成请求数：/live 取到后以它为准（没有的账号就是 0），还没取到时用列表里带的快照。
@@ -209,12 +210,8 @@ function reauthAction(e: unknown): ExternalToast {
 }
 // 详情面板里的账号；列表刷新后换成新数据，账号被删除时关闭。点邮箱打开，邮箱悬停出下划线。
 const detail = ref<Account | null>(null)
-// 额度弹窗里点"全部模型"：打开详情并滚到模型一节。
-const detailFocus = ref<'' | 'models'>('')
-function openModels(a: Account) {
-  detailFocus.value = 'models'
-  detail.value = a
-}
+// 模型弹窗里的账号：点模型数、额度弹窗或详情里的"全部模型"打开；列表刷新后换成新数据，账号被删除时关闭。
+const modelsOf = ref<Account | null>(null)
 const emailLink =
   'cursor-pointer rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50'
 
@@ -248,6 +245,7 @@ async function load() {
     const ids = new Set(accounts.value.map((a) => a.id))
     selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
     if (detail.value) detail.value = accounts.value.find((a) => a.id === detail.value?.id) ?? null
+    if (modelsOf.value) modelsOf.value = accounts.value.find((a) => a.id === modelsOf.value?.id) ?? null
   } catch (e) {
     loadError.value = errorMessage(e)
   }
@@ -481,7 +479,8 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
             <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
             <CooldownBadge v-if="a.cooldowns?.length" :cooldowns="a.cooldowns" />
             <span class="inline-flex min-w-0 items-center gap-0.5"><span v-if="a.group_id" class="shrink-0">分组</span><AccountGroupPicker :account="a" :groups="groups" @changed="load" /></span>
-            <span>{{ modelCount(a.models) }} 个模型</span>
+            <button v-if="a.models?.length" type="button" :class="emailLink" @click="modelsOf = a">{{ modelCount(a.models) }} 个模型</button>
+            <span v-else>0 个模型</span>
             <span>
               并发
               <span :class="inFlightOf(a) ? 'text-foreground tabular-nums' : 'tabular-nums'">{{ inFlightOf(a) }}</span>
@@ -490,7 +489,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
             <span>{{ a.synced_at ? `同步于 ${fmtAgo(a.synced_at)}` : '未同步' }}</span>
             <span class="inline-flex min-w-0 items-center gap-0.5"><span class="shrink-0">代理</span><AccountProxyPicker :account="a" :proxies="proxies" @changed="load" /></span>
           </div>
-          <QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" row @models="openModels(a)" />
+          <QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" row @models="modelsOf = a" />
           <!-- 手机上没有悬停，停用原因直接显示 -->
           <div v-if="a.status !== 'enabled' && a.disabled_reason" class="text-xs text-muted-foreground">停用原因：{{ a.disabled_reason }}</div>
           <div class="truncate text-xs text-muted-foreground" :title="a.user_agent">
@@ -567,11 +566,15 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                 <AccountGroupPicker :account="a" :groups="groups" @changed="load" />
               </TableCell>
               <TableCell v-else-if="key === 'quota'" class="py-1.5">
-                <div class="flex justify-center"><QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" @models="openModels(a)" /></div>
+                <div class="flex justify-center"><QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" @models="modelsOf = a" /></div>
               </TableCell>
               <TableCell v-else-if="key === 'project'" class="text-muted-foreground">{{ a.project_id || '—' }}</TableCell>
               <TableCell v-else-if="key === 'client'" class="text-muted-foreground" :title="a.user_agent">hub {{ hubVersion(a.user_agent) }}</TableCell>
-              <TableCell v-else-if="key === 'models'" class="text-center tabular-nums">{{ modelCount(a.models) }}</TableCell>
+              <!-- 模型：点数字打开模型弹窗；没有模型目录（没同步过）时不能点 -->
+              <TableCell v-else-if="key === 'models'" class="text-center tabular-nums">
+                <button v-if="a.models?.length" type="button" :class="emailLink" title="查看能用的模型" @click="modelsOf = a">{{ modelCount(a.models) }}</button>
+                <span v-else class="text-muted-foreground">0</span>
+              </TableCell>
               <!-- 并发：当前进行中 / 生效中的上限（新号预热中是压低后的上限）；当前为 0 时灰色，上限始终灰色。
                    悬停说明，预热中写出正常上限，上限跟随全局默认时提示可单独设置 -->
               <TableCell v-else-if="key === 'concurrency'" class="text-center tabular-nums">
@@ -674,7 +677,6 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     <BatchTagsDialog v-model:open="showTags" :ids="[...selected]" :accounts="accounts" @done="load" />
     <AccountSheet
       v-model:account="detail"
-      v-model:focus="detailFocus"
       :low-quota="lowQuota"
       :quota-refresh="quotaRefresh"
       :weekly-quota="weeklyQuota"
@@ -686,6 +688,8 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
       :tag-suggestions="tags"
       @sync="sync"
       @changed="load"
+      @models="modelsOf = detail"
     />
+    <AccountModelsDialog v-model:account="modelsOf" />
   </div>
 </template>
