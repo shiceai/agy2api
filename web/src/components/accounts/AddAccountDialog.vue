@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, Circle, CircleAlert, CircleCheck, CircleX, Copy, ExternalLink, LoaderCircle } from '@lucide/vue'
 import { api, type ImportResult, type OAuthStart, type Proxy } from '@/api/client'
+import { modelCount } from '@/lib/models'
 import { choiceOf, freeProxies } from '@/lib/proxy'
 import ProxyChoiceSelect from '@/components/proxies/ProxyChoiceSelect.vue'
 import { copyText } from '@/lib/clipboard'
@@ -32,7 +33,7 @@ function outcome(res: ImportResult): string {
   return res.reenabled ? '已更新凭据并重新启用' : '已更新凭据'
 }
 function outcomeDetail(res: ImportResult): string {
-  const models = `${res.account.model_count} 个模型`
+  const models = `${modelCount(res.account.models)} 个模型`
   return res.warning ? `${models}，模型目录没取到，稍后在账号页同步` : models
 }
 

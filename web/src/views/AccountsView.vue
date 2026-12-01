@@ -17,6 +17,7 @@ import {
 } from '@/api/client'
 import { fmtAgo } from '@/lib/utils'
 import { allTags, fetchGroups, hasTag } from '@/lib/groups'
+import { modelCount, modelOptions, resolvable } from '@/lib/models'
 import { stickyActionCell, stickyActionHead, useColumnPrefs, type ColumnDef } from '@/lib/columns'
 import { useLive } from '@/lib/live'
 import { usePaged } from '@/lib/pagination'
@@ -25,7 +26,7 @@ import { toastError } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import ColumnSettings from '@/components/ColumnSettings.vue'
@@ -110,7 +111,8 @@ const showList = computed(() => !loadError.value || accounts.value.length > 0)
 const groups = ref<AccountGroup[]>([])
 const tags = computed(() => allTags(accounts.value))
 
-// 按状态筛选（和概览的号池状态一致，概览点过来时带 ?state=），按分组（?group=，none 是未分组）、标签（?tag=）筛选：
+// 按状态筛选（和概览的号池状态一致，概览点过来时带 ?state=），按分组（?group=，none 是未分组）、标签（?tag=）、
+// 模型（?model=，客户端里填的名字，家族名按任一档位算）筛选：
 // 筛选写进地址，刷新后保持；勾选和批量操作只作用于筛出的账号。
 type StateFilter = 'all' | AccountState
 const stateLabels: Record<AccountState, string> = { ok: '正常', cooling: '冷却中', paused: '暂停', pending: '待处理' }
@@ -121,26 +123,34 @@ const stateFilter = ref<StateFilter>(queryState(route.query.state))
 // groupFilter：'' 不筛，'none' 未分组，其余是分组 ID；tagFilter：'' 不筛，其余是标签。
 const groupFilter = ref(queryText(route.query.group))
 const tagFilter = ref(queryText(route.query.tag))
+const modelFilter = ref(queryText(route.query.model))
 // 已经在账号页时点侧边栏的"账号"（地址去掉筛选）或从概览再点过来：组件不重建，跟着地址变。
 watch(
-  () => [route.query.state, route.query.group, route.query.tag],
-  ([s, g, t]) => {
+  () => [route.query.state, route.query.group, route.query.tag, route.query.model],
+  ([s, g, t, m]) => {
     stateFilter.value = queryState(s)
     groupFilter.value = queryText(g)
     tagFilter.value = queryText(t)
+    modelFilter.value = queryText(m)
   },
 )
-// 分组被删掉、标签没有账号再用后，地址里的条件不再生效，当作不筛（下拉框也显示"全部"）。
+// 分组被删掉、标签或模型没有账号再用后，地址里的条件不再生效，当作不筛（下拉框也显示"全部"）。
 const activeGroup = computed(() =>
   groupFilter.value === 'none' || groups.value.some((g) => String(g.id) === groupFilter.value) ? groupFilter.value : '',
 )
 const activeTag = computed(() => tags.value.find((t) => t.toLowerCase() === tagFilter.value.toLowerCase()) ?? '')
+// 模型选项来自所有账号的模型目录（含停用的）：只有停用账号能用的模型单独一组，没有账号有目录时不显示这个筛选。
+const models = computed(() => modelOptions(accounts.value))
+const usableModels = computed(() => models.value.filter((m) => m.enabled))
+const disabledOnlyModels = computed(() => models.value.filter((m) => !m.enabled))
+const activeModel = computed(() => models.value.find((m) => m.id === modelFilter.value))
 const visible = computed(() =>
   accounts.value.filter(
     (a) =>
       (stateFilter.value === 'all' || a.state === stateFilter.value) &&
       (!activeGroup.value || String(a.group_id || 'none') === activeGroup.value) &&
-      (!activeTag.value || hasTag(a, activeTag.value)),
+      (!activeTag.value || hasTag(a, activeTag.value)) &&
+      (!activeModel.value || resolvable(a.models, activeModel.value.id)),
   ),
 )
 // 选项只写名称，和用量页的分段控件一致（各类有几个看概览的号池状态）。
@@ -149,10 +159,11 @@ const stateOptions: { value: StateFilter; label: string }[] = [
   ...stateKeys.map((k) => ({ value: k as StateFilter, label: stateLabels[k] })),
 ]
 // setFilter 改一个筛选条件并写进地址，勾选里去掉筛掉的账号。
-function setFilter(key: 'state' | 'group' | 'tag', v: string) {
+function setFilter(key: 'state' | 'group' | 'tag' | 'model', v: string) {
   if (key === 'state') stateFilter.value = v as StateFilter
   else if (key === 'group') groupFilter.value = v
-  else tagFilter.value = v
+  else if (key === 'tag') tagFilter.value = v
+  else modelFilter.value = v
   const empty = key === 'state' ? v === 'all' : !v
   router.replace({ query: { ...route.query, [key]: empty ? undefined : v } })
   const ids = new Set(visible.value.map((a) => a.id))
@@ -161,11 +172,12 @@ function setFilter(key: 'state' | 'group' | 'tag', v: string) {
 // Select 的选项不能是空串：不筛用 all。
 const groupSelect = computed({ get: () => activeGroup.value || 'all', set: (v: string) => setFilter('group', v === 'all' ? '' : v) })
 const tagSelect = computed({ get: () => activeTag.value || 'all', set: (v: string) => setFilter('tag', v === 'all' ? '' : v) })
+const modelSelect = computed({ get: () => activeModel.value?.id || 'all', set: (v: string) => setFilter('model', v === 'all' ? '' : v) })
 // 分页（浏览器里分，每页条数记在本地）：筛选变化时回到第 1 页。
 const { page, pageSize, pageItems } = usePaged(visible, 'agy2api_accounts_page_size')
-watch([stateFilter, activeGroup, activeTag], () => (page.value = 1))
+watch([stateFilter, activeGroup, activeTag, () => activeModel.value?.id], () => (page.value = 1))
 const emptyText = computed(() => {
-  if (activeGroup.value || activeTag.value) return '没有符合筛选条件的账号'
+  if (activeGroup.value || activeTag.value || activeModel.value) return '没有符合筛选条件的账号'
   return stateFilter.value === 'all' ? '' : `没有${stateLabels[stateFilter.value]}的账号`
 })
 
@@ -197,6 +209,12 @@ function reauthAction(e: unknown): ExternalToast {
 }
 // 详情面板里的账号；列表刷新后换成新数据，账号被删除时关闭。点邮箱打开，邮箱悬停出下划线。
 const detail = ref<Account | null>(null)
+// 额度弹窗里点"全部模型"：打开详情并滚到模型一节。
+const detailFocus = ref<'' | 'models'>('')
+function openModels(a: Account) {
+  detailFocus.value = 'models'
+  detail.value = a
+}
 const emailLink =
   'cursor-pointer rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50'
 
@@ -261,7 +279,7 @@ async function sync(id: number) {
   await act(a, '同步', async () => {
     const res = await api.post<SyncResult>(`/api/admin/accounts/${id}/sync`)
     if (res.warning) toast.warning(`已同步 ${a.email}，但模型目录没取到`, { description: res.warning, duration: 8000 })
-    else toast.success(`已同步 ${a.email}`, { description: `${res.account.model_count} 个模型` })
+    else toast.success(`已同步 ${a.email}`, { description: `${modelCount(res.account.models)} 个模型` })
   })
 }
 const toggle = (a: Account) =>
@@ -389,7 +407,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     <LoadError v-if="loadError" :message="loadError" />
     <PoolPauseAlert v-if="live.poolPause.value" :pause="live.poolPause.value" @resumed="live.refresh()" />
 
-    <!-- 筛选：状态；有分组、有标签时再加分组、标签下拉框 -->
+    <!-- 筛选：状态；有分组、标签、模型目录时再加分组、标签、模型下拉框 -->
     <div v-if="accounts.length" class="flex flex-wrap items-center gap-x-4 gap-y-2">
       <SegmentedControl :model-value="stateFilter" :options="stateOptions" label="状态" @update:model-value="(v) => setFilter('state', v)" />
       <div v-if="groups.length" class="flex items-center gap-2">
@@ -412,6 +430,31 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
             <SelectItem value="all">全部</SelectItem>
             <SelectSeparator />
             <SelectItem v-for="t in tags" :key="t" :value="t">{{ t }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <!-- 模型：选项右边是能用它的账号数 -->
+      <div v-if="models.length" class="flex items-center gap-2">
+        <span class="text-sm text-muted-foreground" aria-hidden="true">模型</span>
+        <Select v-model="modelSelect">
+          <SelectTrigger size="sm" class="min-w-24" aria-label="模型">
+            <SelectValue>{{ activeModel?.label ?? '全部' }}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部</SelectItem>
+            <SelectSeparator />
+            <SelectItem v-for="m in usableModels" :key="m.id" :value="m.id" class="*:[span]:last:flex-1">
+              {{ m.label }}<span class="ml-auto pl-2 text-muted-foreground tabular-nums">{{ m.total }}</span>
+            </SelectItem>
+            <template v-if="disabledOnlyModels.length">
+              <SelectSeparator />
+              <SelectGroup class="p-0">
+                <SelectLabel>只有停用的账号有</SelectLabel>
+                <SelectItem v-for="m in disabledOnlyModels" :key="m.id" :value="m.id" class="*:[span]:last:flex-1">
+                  {{ m.label }}<span class="ml-auto pl-2 text-muted-foreground tabular-nums">{{ m.total }}</span>
+                </SelectItem>
+              </SelectGroup>
+            </template>
           </SelectContent>
         </Select>
       </div>
@@ -438,7 +481,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
             <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
             <CooldownBadge v-if="a.cooldowns?.length" :cooldowns="a.cooldowns" />
             <span class="inline-flex min-w-0 items-center gap-0.5"><span v-if="a.group_id" class="shrink-0">分组</span><AccountGroupPicker :account="a" :groups="groups" @changed="load" /></span>
-            <span>{{ a.model_count }} 个模型</span>
+            <span>{{ modelCount(a.models) }} 个模型</span>
             <span>
               并发
               <span :class="inFlightOf(a) ? 'text-foreground tabular-nums' : 'tabular-nums'">{{ inFlightOf(a) }}</span>
@@ -447,7 +490,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
             <span>{{ a.synced_at ? `同步于 ${fmtAgo(a.synced_at)}` : '未同步' }}</span>
             <span class="inline-flex min-w-0 items-center gap-0.5"><span class="shrink-0">代理</span><AccountProxyPicker :account="a" :proxies="proxies" @changed="load" /></span>
           </div>
-          <QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" row />
+          <QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" row @models="openModels(a)" />
           <!-- 手机上没有悬停，停用原因直接显示 -->
           <div v-if="a.status !== 'enabled' && a.disabled_reason" class="text-xs text-muted-foreground">停用原因：{{ a.disabled_reason }}</div>
           <div class="truncate text-xs text-muted-foreground" :title="a.user_agent">
@@ -524,11 +567,11 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                 <AccountGroupPicker :account="a" :groups="groups" @changed="load" />
               </TableCell>
               <TableCell v-else-if="key === 'quota'" class="py-1.5">
-                <div class="flex justify-center"><QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" /></div>
+                <div class="flex justify-center"><QuotaSummary :account="a" :low-quota="lowQuota" :quota-refresh="quotaRefresh" @models="openModels(a)" /></div>
               </TableCell>
               <TableCell v-else-if="key === 'project'" class="text-muted-foreground">{{ a.project_id || '—' }}</TableCell>
               <TableCell v-else-if="key === 'client'" class="text-muted-foreground" :title="a.user_agent">hub {{ hubVersion(a.user_agent) }}</TableCell>
-              <TableCell v-else-if="key === 'models'" class="text-center tabular-nums">{{ a.model_count }}</TableCell>
+              <TableCell v-else-if="key === 'models'" class="text-center tabular-nums">{{ modelCount(a.models) }}</TableCell>
               <!-- 并发：当前进行中 / 生效中的上限（新号预热中是压低后的上限）；当前为 0 时灰色，上限始终灰色。
                    悬停说明，预热中写出正常上限，上限跟随全局默认时提示可单独设置 -->
               <TableCell v-else-if="key === 'concurrency'" class="text-center tabular-nums">
@@ -631,6 +674,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     <BatchTagsDialog v-model:open="showTags" :ids="[...selected]" :accounts="accounts" @done="load" />
     <AccountSheet
       v-model:account="detail"
+      v-model:focus="detailFocus"
       :low-quota="lowQuota"
       :quota-refresh="quotaRefresh"
       :weekly-quota="weeklyQuota"

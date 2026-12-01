@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { ChevronRight } from '@lucide/vue'
 import type { Account } from '@/api/client'
 import { cn, fmtAgo, fmtTime } from '@/lib/utils'
+import { modelCount } from '@/lib/models'
 import { activeSummary, fmtPercent, quotaGroups, quotaSections, quotaStale, unavailableModels } from '@/lib/quota'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import QuotaMeter from './QuotaMeter.vue'
@@ -9,8 +11,10 @@ import QuotaWindowList from './QuotaWindowList.vue'
 
 // 账号额度：两条迷你额度条（Gemini、Claude 各取组内最低，拉到了每周额度时也算上），点开是额度列表（点击而不是
 // 悬停，手机上也能看）。lowQuota 是避让阈值（百分比），quotaRefresh 是后台刷新额度的间隔（秒），用来提示额度
-// 可能已过期；row 为 true 时两条横排（手机卡片）。
+// 可能已过期；row 为 true 时两条横排（手机卡片）。弹窗底部的"全部模型"触发 models，由账号页打开详情的模型一节。
 const props = defineProps<{ account: Account; lowQuota: number; quotaRefresh: number; row?: boolean }>()
+const emit = defineEmits<{ models: [] }>()
+const open = ref(false)
 
 const groups = computed(() => quotaGroups(props.account.models, activeSummary(props.account)))
 const hasQuota = computed(() => quotaSections(props.account).length > 0 || unavailableModels(props.account.models).length > 0)
@@ -19,7 +23,7 @@ const stale = computed(() => quotaStale(props.account, props.quotaRefresh))
 
 <template>
   <span v-if="!hasQuota" class="text-muted-foreground">—</span>
-  <Popover v-else>
+  <Popover v-else v-model:open="open">
     <PopoverTrigger as-child>
       <button
         type="button"
@@ -46,6 +50,14 @@ const stale = computed(() => quotaStale(props.account, props.quotaRefresh))
         </span>
       </div>
       <QuotaWindowList :account="account" :low-quota="lowQuota" />
+      <button
+        type="button"
+        class="flex w-full items-center justify-between gap-3 border-t px-4 py-2 text-left text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        @click="(open = false), emit('models')"
+      >
+        全部模型
+        <span class="flex items-center gap-0.5 text-muted-foreground">{{ modelCount(account.models) }} 个<ChevronRight class="size-3.5" /></span>
+      </button>
     </PopoverContent>
   </Popover>
 </template>

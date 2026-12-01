@@ -87,9 +87,10 @@ export interface QuotaWindow {
   main: boolean
 }
 
-type Group = 'gemini' | 'claude' | 'other'
-const groupOrder: Group[] = ['gemini', 'claude', 'other']
-function groupOf(id: string): Group {
+// Group 是模型所在的额度组：Gemini 一组，Claude 和 GPT-OSS 一组（上游给它们同一个额度窗口），其余归其它。
+export type Group = 'gemini' | 'claude' | 'other'
+export const groupOrder: Group[] = ['gemini', 'claude', 'other']
+export function groupOf(id: string): Group {
   if (id.startsWith('gemini')) return 'gemini'
   if (id.startsWith('claude') || id.startsWith('gpt')) return 'claude'
   return 'other'
@@ -267,4 +268,22 @@ export function quotaSections(account: Pick<Account, 'models' | 'quota_summary' 
   const labels = new Set(summary.map((sec) => sec.label.toLowerCase()))
   const rest = windows.filter((w) => !(w.main && covered.has(w.group)) && !labels.has(w.label.toLowerCase()))
   return [...summary, ...rest.map(toSection)]
+}
+
+// WeeklyOut 是每周额度用完、还没到重置时间的组：label 是组名，group 是对应的额度组（对不上时为空串），reset 是重置时刻。
+export interface WeeklyOut {
+  label: string
+  group: string
+  reset: number
+}
+
+// weeklyOut 列出每周额度用完的组，重置前选号不选这个账号的这组模型。额度列表底部的说明和模型列表的状态都用它。
+export function weeklyOut(account: Pick<Account, 'models' | 'quota_summary' | 'weekly_quota_on'>): WeeklyOut[] {
+  const now = Date.now()
+  const out: WeeklyOut[] = []
+  for (const s of quotaSections(account)) {
+    const r = s.rows.find((r) => r.window === 'weekly' && r.remaining === 0 && r.reset > now)
+    if (r) out.push({ label: s.label, group: summaryGroupOf(s.label), reset: r.reset })
+  }
+  return out
 }
