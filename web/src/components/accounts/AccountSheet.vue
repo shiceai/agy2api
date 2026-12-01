@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RefreshCw, Stethoscope } from '@lucide/vue'
-import { api, type Account, type AccountGroup, type AccountStats, type Proxy } from '@/api/client'
+import { api, type Account, type AccountGroup, type AccountStats, type Proxy, type WarmupState } from '@/api/client'
 import AccountGroupPicker from './AccountGroupPicker.vue'
 import AccountTagsPicker from './AccountTagsPicker.vue'
 import { cn, fmtAgo, fmtDuration, fmtNum, fmtRemaining, fmtShortTime, fmtSpan, fmtTime } from '@/lib/utils'
@@ -9,7 +9,6 @@ import { quotaStale } from '@/lib/quota'
 import { fmtCost } from '@/lib/cost'
 import { resultLabel } from '@/lib/usage'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import HttpStatus from '@/components/HttpStatus.vue'
@@ -20,6 +19,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import UsageDetailDialog from '@/components/usage/UsageDetailDialog.vue'
 import ProbeDialog from './ProbeDialog.vue'
 import AccountProxyPicker from './AccountProxyPicker.vue'
+import AccountConcurrencyPicker from './AccountConcurrencyPicker.vue'
 
 // 账号详情：在账号列表点邮箱打开（右侧面板，手机上占满）。先是当前状态（额度、冷却），再是所选时间范围内的
 // 调用情况（按每次上游尝试统计：次数、成功率、平均耗时、各模型明细、最近错误，错误可打开调用详情），最后是账号信息。
@@ -33,6 +33,8 @@ const props = defineProps<{
   weeklyQuota: boolean
   defaultConcurrency: number
   inFlight: number
+  // warmup 是新号预热的情况（预热中并发上限被压低），没在预热时为空。
+  warmup?: WarmupState
   syncing: boolean
   proxies: Proxy[]
   groups: AccountGroup[]
@@ -97,8 +99,6 @@ const concurrencyText = computed(() =>
   shown.value?.max_concurrency ? String(shown.value.max_concurrency) : `${props.defaultConcurrency}（跟随全局）`,
 )
 
-// 并发上限就地修改：留空表示跟随全局默认值（设置 → 账号调度）。换账号时退出编辑。
-
 // 每周额度开关就地修改：跟随全局（设置 → 账号调度 → 额度）、开、关。开启后服务端立即拉一次。
 type WeeklyMode = '' | 'on' | 'off'
 const editingWeekly = ref(false)
@@ -135,39 +135,6 @@ async function saveWeekly() {
   }
 }
 
-const editingConcurrency = ref(false)
-const concurrencyInput = ref('')
-const concurrencyError = ref('')
-const savingConcurrency = ref(false)
-watch(
-  () => account.value?.id,
-  () => (editingConcurrency.value = false),
-)
-function editConcurrency() {
-  concurrencyInput.value = shown.value?.max_concurrency ? String(shown.value.max_concurrency) : ''
-  concurrencyError.value = ''
-  editingConcurrency.value = true
-}
-async function saveConcurrency() {
-  const a = shown.value
-  if (!a) return
-  const raw = String(concurrencyInput.value).trim()
-  const n = raw === '' ? 0 : Number(raw)
-  if (!Number.isInteger(n) || n < 0 || n > 64) {
-    concurrencyError.value = '并发上限应是 1～64 的整数，留空跟随全局'
-    return
-  }
-  savingConcurrency.value = true
-  try {
-    await api.put(`/api/admin/accounts/${a.id}/settings`, { max_concurrency: n })
-    editingConcurrency.value = false
-    emit('changed')
-  } catch (e) {
-    concurrencyError.value = (e as Error).message
-  } finally {
-    savingConcurrency.value = false
-  }
-}
 </script>
 
 <template>
@@ -314,35 +281,21 @@ async function saveConcurrency() {
                 </template>
                 <dt class="text-muted-foreground">客户端</dt>
                 <dd :title="shown.user_agent">hub {{ hubVersion(shown.user_agent) }}</dd>
-                <dt :class="['text-muted-foreground', editingConcurrency && 'pt-1.5']">并发</dt>
+                <dt class="text-muted-foreground">并发</dt>
                 <dd>
-                  <!-- 当前进行中 / 上限；当前为 0 时灰色 -->
-                  <div v-if="!editingConcurrency" class="flex items-center gap-3">
-                    <span>
-                      <span :class="['tabular-nums', props.inFlight ? undefined : 'text-muted-foreground']">{{ props.inFlight }}</span>
-                      <span class="text-muted-foreground"> / </span>{{ concurrencyText }}
-                    </span>
-                    <Button variant="link" size="xs" class="h-auto px-0" @click="editConcurrency">修改</Button>
-                  </div>
-                  <form v-else class="space-y-1.5" @submit.prevent="saveConcurrency">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <Input
-                        v-model="concurrencyInput"
-                        type="number"
-                        inputmode="numeric"
-                        min="1"
-                        max="64"
-                        step="1"
-                        aria-label="并发上限"
-                        :placeholder="`跟随全局（${defaultConcurrency}）`"
-                        class="h-8 w-36"
-                      />
-                      <Button type="submit" size="sm" :disabled="savingConcurrency">保存</Button>
-                      <Button type="button" variant="ghost" size="sm" @click="editingConcurrency = false">取消</Button>
-                    </div>
-                    <p class="text-xs text-muted-foreground">这个账号同时处理的请求数，1～64；留空跟随"设置 → 账号调度"里的全局默认值。</p>
-                    <p v-if="concurrencyError" class="text-xs text-destructive">{{ concurrencyError }}</p>
-                  </form>
+                  <!-- 当前进行中 / 上限（当前为 0 时灰色），点击修改上限（和账号列表一样） -->
+                  <AccountConcurrencyPicker
+                    :account="shown"
+                    :in-flight="inFlight"
+                    :limit="warmup?.limit ?? (shown.max_concurrency || defaultConcurrency)"
+                    :default-concurrency="defaultConcurrency"
+                    :warmup="warmup"
+                    class="-ml-1.5"
+                    @changed="emit('changed')"
+                  >
+                    <span :class="inFlight ? undefined : 'text-muted-foreground'">{{ inFlight }}</span>
+                    <span class="text-muted-foreground">&nbsp;/&nbsp;</span>{{ concurrencyText }}
+                  </AccountConcurrencyPicker>
                 </dd>
                 <dt class="text-muted-foreground">代理</dt>
                 <dd class="flex min-w-0 items-center gap-2">

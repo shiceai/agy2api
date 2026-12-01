@@ -28,7 +28,6 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import ColumnSettings from '@/components/ColumnSettings.vue'
 import CooldownBadge from '@/components/CooldownBadge.vue'
 import AccountGroupPicker from '@/components/accounts/AccountGroupPicker.vue'
@@ -45,6 +44,7 @@ import AddAccountDialog from '@/components/accounts/AddAccountDialog.vue'
 import AccountSheet from '@/components/accounts/AccountSheet.vue'
 import AccountModelsDialog from '@/components/accounts/AccountModelsDialog.vue'
 import AccountProxyPicker from '@/components/accounts/AccountProxyPicker.vue'
+import AccountConcurrencyPicker from '@/components/accounts/AccountConcurrencyPicker.vue'
 import ProbeDialog from '@/components/accounts/ProbeDialog.vue'
 import AssignProxyDialog from '@/components/accounts/AssignProxyDialog.vue'
 import BatchTagsDialog from '@/components/accounts/BatchTagsDialog.vue'
@@ -490,10 +490,19 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
             <span class="inline-flex min-w-0 items-center gap-0.5"><span v-if="a.group_id" class="shrink-0">分组</span><AccountGroupPicker :account="a" :groups="groups" @changed="load" /></span>
             <button v-if="a.models?.length" type="button" :class="emailLink" @click="modelsOf = a">{{ modelCount(a.models) }} 个模型</button>
             <span v-else>0 个模型</span>
-            <span>
-              并发
-              <span :class="inFlightOf(a) ? 'text-foreground tabular-nums' : 'tabular-nums'">{{ inFlightOf(a) }}</span>
-              / {{ warmupOf(a) ? limitOf(a) : a.max_concurrency || `${defaultConcurrency}（默认）` }}
+            <span class="inline-flex items-center gap-0.5">
+              <span class="shrink-0">并发</span>
+              <AccountConcurrencyPicker
+                :account="a"
+                :in-flight="inFlightOf(a)"
+                :limit="limitOf(a)"
+                :default-concurrency="defaultConcurrency"
+                :warmup="warmupOf(a)"
+                @changed="load"
+              >
+                <span :class="inFlightOf(a) ? 'text-foreground' : undefined">{{ inFlightOf(a) }}</span>
+                &nbsp;/&nbsp;{{ warmupOf(a) ? limitOf(a) : a.max_concurrency || `${defaultConcurrency}（默认）` }}
+              </AccountConcurrencyPicker>
             </span>
             <span>{{ a.synced_at ? `同步于 ${fmtAgo(a.synced_at)}` : '未同步' }}</span>
             <span class="inline-flex min-w-0 items-center gap-0.5"><span class="shrink-0">代理</span><AccountProxyPicker :account="a" :proxies="proxies" @changed="load" /></span>
@@ -584,20 +593,17 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                 <button v-if="a.models?.length" type="button" :class="emailLink" title="查看能用的模型" @click="modelsOf = a">{{ modelCount(a.models) }}</button>
                 <span v-else class="text-muted-foreground">0</span>
               </TableCell>
-              <!-- 并发：当前进行中 / 生效中的上限（新号预热中是压低后的上限）；当前为 0 时灰色，上限始终灰色。
-                   悬停说明，预热中写出正常上限，上限跟随全局默认时提示可单独设置 -->
-              <TableCell v-else-if="key === 'concurrency'" class="text-center tabular-nums">
-                <Tooltip>
-                  <TooltipTrigger as-child>
-                    <span class="cursor-default">
-                      <span :class="inFlightOf(a) ? undefined : 'text-muted-foreground'">{{ inFlightOf(a) }}</span>
-                      <span class="text-muted-foreground"> / {{ limitOf(a) }}</span>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    进行中 {{ inFlightOf(a) }} 个，并发上限 {{ limitOf(a) }}<template v-if="warmupOf(a)">（新号预热中，正常 {{ warmupOf(a)!.normal }}）</template><template v-else-if="!a.max_concurrency">（跟随全局默认，可在详情里单独设置）</template>
-                  </TooltipContent>
-                </Tooltip>
+              <!-- 并发：当前进行中 / 生效中的上限（新号预热中是压低后的上限）；当前为 0 时灰色，上限始终灰色。点击修改上限，
+                   面板里写出现状（预热中的正常上限、跟随全局） -->
+              <TableCell v-else-if="key === 'concurrency'" class="text-center">
+                <AccountConcurrencyPicker
+                  :account="a"
+                  :in-flight="inFlightOf(a)"
+                  :limit="limitOf(a)"
+                  :default-concurrency="defaultConcurrency"
+                  :warmup="warmupOf(a)"
+                  @changed="load"
+                />
               </TableCell>
               <!-- 状态：启用/停用，预热中、冷却中时附加徽章。多个徽章竖着叠放（额度列本来就是两行），不把表格撑宽 -->
               <TableCell v-else-if="key === 'status'">
@@ -698,6 +704,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
       :weekly-quota="weeklyQuota"
       :default-concurrency="defaultConcurrency"
       :in-flight="detail ? inFlightOf(detail) : 0"
+      :warmup="detail ? warmupOf(detail) : undefined"
       :syncing="!!detail && busy === detail.id"
       :proxies="proxies"
       :groups="groups"
