@@ -54,6 +54,7 @@ var failureSources = map[string]string{
 	string(antigravity.KindRateLimit):           SourceUpstream,
 	string(antigravity.KindModelCapacity):       SourceUpstream,
 	string(antigravity.KindServerError):         SourceUpstream,
+	string(antigravity.KindNotFound):            SourceUpstream,
 	string(antigravity.KindClientError):         SourceUpstream,
 	KindRequestRejected:                         SourceUpstream,
 	KindKeyQuota:                                SourceGateway,
@@ -76,10 +77,12 @@ func FailureSource(kind string) string {
 	return failureSources[kind]
 }
 
-// callerKinds 是调用方自己造成的失败：请求本身有错（上游回 4xx）、客户端断开、被 Key 的额度或允许的模型、客户端过滤、
-// 被拒上下文拦下、远程图片下载失败、模型不存在、非流式响应太大（该用流式）。概览的请求健康不把它们算进可用率。
+// callerKinds 是调用方自己造成的失败：请求本身有错（上游回 4xx）、上游找不到模型（多半是模型已下线，调用方该换模型）、
+// 客户端断开、被 Key 的额度或允许的模型、客户端过滤、被拒上下文拦下、远程图片下载失败、模型不存在、非流式响应太大
+// （该用流式）。概览的请求健康不把它们算进可用率。
 var callerKinds = map[string]bool{
 	string(antigravity.KindClientError): true,
+	string(antigravity.KindNotFound):    true,
 	KindCanceled:                        true,
 	KindKeyQuota:                        true,
 	KindModelNotAllowed:                 true,

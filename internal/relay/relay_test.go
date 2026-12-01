@@ -629,6 +629,78 @@ func TestForbiddenHandling(t *testing.T) {
 	}
 }
 
+// 上游 404（找不到模型）：换号再试一次，不冷却，在后台刷新出错账号的模型目录（同一账号限频）；第二次还是 404 就照原样
+// 返回 404，不再试第三个账号；没有别的账号可换时也返回 404，不当成没有可用账号。
+func TestUpstreamNotFound(t *testing.T) {
+	// 偶发：换到 b 成功，a 不冷却，a 的目录在后台刷新。
+	e := newEnv(t, "a", "b")
+	e.up.script["a"] = []int{http.StatusNotFound}
+	e.up.catalogs["a"] = []string{"gemini-2.5-flash"}
+	ctx := logx.WithRequestID(context.Background(), "req-404-once")
+	resp, err := e.relay.Generate(ctx, Request{Model: "gemini-2.5-flash", Body: map[string]any{}})
+	if err != nil {
+		t.Fatalf("应换号成功：%v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Close()
+	if rt := e.account(resp.call.lease.Account.ID); rt != "b" {
+		t.Fatalf("应由 b 返回，实际 %s", rt)
+	}
+	if cds := e.relay.Cooldowns(); len(cds) != 0 {
+		t.Fatalf("404 不应冷却：%+v", cds)
+	}
+	e.relay.waitBackground(context.Background())
+	e.up.mu.Lock()
+	fetches := e.up.fetchCalls
+	e.up.mu.Unlock()
+	if fetches != 1 {
+		t.Fatalf("应只刷新 a 的目录一次，实际 %d 次", fetches)
+	}
+	if acc, _ := e.store.GetAccount(context.Background(), e.enc, e.ids["a"]); !strings.Contains(acc.ModelsJSON, "gemini-2.5-flash") {
+		t.Fatalf("a 刷新后的目录应落库：%q", acc.ModelsJSON)
+	}
+	rec, d := e.usageByRequest("req-404-once")
+	if rec.StatusCode != http.StatusOK || len(d.Attempts) != 2 || d.Attempts[0].Result != string(antigravity.KindNotFound) {
+		t.Fatalf("用量应记成功、两次尝试，第一次是上游 404：status %d attempts %+v", rec.StatusCode, d.Attempts)
+	}
+
+	// 连续两个账号 404：不试第三个，照原样返回 404。
+	e = newEnv(t, "a", "b", "c")
+	for _, rt := range []string{"a", "b", "c"} {
+		e.up.script[rt] = []int{http.StatusNotFound}
+	}
+	_, _, _, err = e.generate("gemini-2.5-flash", true)
+	if re := relayError(t, err); re.Status != http.StatusNotFound || re.Code != "NOT_FOUND" || re.Message != "scripted" {
+		t.Fatalf("应返回上游的 404，实际 %+v", re)
+	}
+	total := 0
+	for _, rt := range []string{"a", "b", "c"} {
+		_, n := e.up.calls(rt)
+		total += n
+	}
+	if total != 2 {
+		t.Fatalf("应只试两个账号，实际调用 %d 次", total)
+	}
+
+	// 只有一个账号：没有别的可换，返回 404 而不是 503；限频期间再 404 不再刷新目录。
+	e = newEnv(t, "a")
+	e.up.script["a"] = []int{http.StatusNotFound, http.StatusNotFound}
+	e.up.catalogs["a"] = []string{"gemini-2.5-flash"}
+	for i := 0; i < 2; i++ {
+		_, _, _, err = e.generate("gemini-2.5-flash", false)
+		if re := relayError(t, err); re.Status != http.StatusNotFound {
+			t.Fatalf("第 %d 次应返回 404，实际 %+v", i+1, re)
+		}
+		e.relay.waitBackground(context.Background())
+	}
+	e.up.mu.Lock()
+	fetches = e.up.fetchCalls
+	e.up.mu.Unlock()
+	if fetches != 1 {
+		t.Fatalf("限频期间只应刷新一次目录，实际 %d 次", fetches)
+	}
+}
+
 // 出口地区不受支持：停用这个账号并在本次请求里换号，客户端拿到别的账号的结果；用量记成功，尝试里留着这次失败，
 // 只剩这个账号时返回 503，不带上游说明。
 func TestLocationUnsupported(t *testing.T) {

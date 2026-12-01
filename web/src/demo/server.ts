@@ -562,7 +562,7 @@ const demoArchived: UsageSummary = {
   total_tokens: 428_000_000, cost_nanos: 612_400_000_000, unpriced: 0,
 }
 // callerKinds 同服务端 relay.CallerFailure：调用方自己造成的失败，不算进可用率。
-const callerKinds = new Set(['client_error', 'canceled', 'key_quota', 'model_not_allowed', 'client_filtered', 'context_rejected', 'remote_image', 'model_not_found', 'response_too_large'])
+const callerKinds = new Set(['client_error', 'not_found', 'canceled', 'key_quota', 'model_not_allowed', 'client_filtered', 'context_rejected', 'remote_image', 'model_not_found', 'response_too_large'])
 const localKinds = new Set(['no_account', 'pool_paused', 'stream_idle', 'transport', 'proxy'])
 function summarize(rs: typeof usage): UsageSummary {
   const u: UsageSummary = { requests: 0, successes: 0, prompt_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, cost_nanos: 0, unpriced: 0 }

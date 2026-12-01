@@ -139,6 +139,11 @@ type failure struct {
 	cooldown time.Duration // 这次失败让账号冷却了多久，0 表示没冷却
 }
 
+// notFound 报告失败是否是上游 404（找不到模型）。
+func (f *failure) notFound() bool {
+	return f != nil && f.kind == antigravity.KindNotFound
+}
+
 // rateLimited 报告失败是否属于限流类（额度、限流、容量）。
 func (f *failure) rateLimited() bool {
 	if f == nil {

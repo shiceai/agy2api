@@ -61,7 +61,7 @@ func TestClassifyError(t *testing.T) {
 		{"500", 500, nil, `{}`, KindServerError, 0},
 		{"408", 408, nil, `{}`, KindServerError, 0},
 		{"400", 400, nil, `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"bad"}}`, KindClientError, 0},
-		{"404", 404, nil, `{"error":{"code":404,"status":"NOT_FOUND"}}`, KindClientError, 0},
+		{"404 找不到（模型下线或上游偶发）", 404, nil, `{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}`, KindNotFound, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

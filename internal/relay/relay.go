@@ -31,7 +31,9 @@ const (
 	catalogRefreshInterval = 5 * time.Minute
 	catalogRefreshTimeout  = 20 * time.Second
 	catalogRefreshParallel = 4
-	errorBodyLimit         = 1 << 20
+	// 上游 404（找不到模型）后在后台刷新那个账号的目录，同一账号最多每 notFoundRefreshInterval 一次。
+	notFoundRefreshInterval = time.Minute
+	errorBodyLimit          = 1 << 20
 )
 
 // ErrNoAccount 表示当前没有可用账号。
@@ -74,6 +76,11 @@ type Relay struct {
 	// catalogMu 串行化目录刷新，lastCatalogRefresh 用于限频。
 	catalogMu          sync.Mutex
 	lastCatalogRefresh time.Time
+	// notFoundRefreshed 是上游 404 后各账号上次刷新目录的时间（限频），notFoundMu 保护它；background 是在跑的
+	// 后台刷新，Close 时等它们做完。
+	notFoundMu        sync.Mutex
+	notFoundRefreshed map[int64]time.Time
+	background        sync.WaitGroup
 }
 
 // SetUsageHook 设置每条用量记录排队落库前的回调，只能在开始服务前调用一次。回调在请求路径上同步执行，要快。
@@ -117,6 +124,7 @@ func (r *Relay) Cooldowns() map[int64][]pool.CooldownInfo {
 func (r *Relay) Close(ctx context.Context) error {
 	r.stopQuotaRefresh(ctx)
 	r.stopPauseTimer()
+	r.waitBackground(ctx)
 	err := r.usage.Close(ctx)
 	if cerr := r.capture.close(ctx); err == nil {
 		err = cerr
@@ -263,6 +271,50 @@ func (r *Relay) refreshAccountCatalog(ctx context.Context, a *pool.Account) bool
 		return false
 	}
 	return true
+}
+
+// refreshCatalogAfterNotFound 在上游 404（找不到模型）后在后台刷新这个账号的模型目录：模型刚被上游下线时，目录刷新后
+// 号池不再把这个模型派给它，后面的请求直接得到"模型不存在"，不用等下一轮额度刷新。同一账号最多每
+// notFoundRefreshInterval 一次；不随请求取消。
+func (r *Relay) refreshCatalogAfterNotFound(ctx context.Context, a *pool.Account) {
+	now := time.Now()
+	r.notFoundMu.Lock()
+	if now.Sub(r.notFoundRefreshed[a.ID]) < notFoundRefreshInterval {
+		r.notFoundMu.Unlock()
+		return
+	}
+	if r.notFoundRefreshed == nil {
+		r.notFoundRefreshed = map[int64]time.Time{}
+	}
+	r.notFoundRefreshed[a.ID] = now
+	r.notFoundMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogRefreshTimeout)
+	r.background.Go(func() {
+		defer cancel()
+		slog.InfoContext(ctx, "上游找不到模型，刷新这个账号的模型目录", "account_id", a.ID)
+		if !r.refreshAccountCatalog(ctx, a) {
+			return
+		}
+		if err := r.pool.Reload(ctx); err != nil {
+			slog.ErrorContext(ctx, "刷新号池失败", "err", err)
+			return
+		}
+		r.pool.ReconcileCooldowns(ctx)
+	})
+}
+
+// waitBackground 等后台的目录刷新做完，ctx 到期则不再等。
+func (r *Relay) waitBackground(ctx context.Context) {
+	done := make(chan struct{})
+	go func() {
+		r.background.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // Families 返回启用账号目录里的分档家族及其可用档位。
@@ -498,6 +550,8 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 	// lastUpstream 是最近一次换号重试前的上游失败，最终失败时据此补记一条用量。
 	var lastUpstream *call
 	var lastErr antigravity.UpstreamError
+	// notFound 记这次请求是否已经遇到过上游 404：只换号再试一次，再 404 就照原样返回（模型多半真的没了）。
+	notFound := false
 	fail := func(err *Error) (*Response, error) {
 		if lastUpstream != nil {
 			r.recordFailure(ctx, req, tr, lastUpstream, lastErr)
@@ -536,6 +590,10 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 			}
 			if ctx.Err() != nil {
 				return canceled()
+			}
+			if last.notFound() {
+				// 上游 404 后没有别的账号可换：照原样返回 404，不当成没有可用账号（不告警）。
+				return fail(errFromUpstream(lastErr))
 			}
 			slog.WarnContext(ctx, "没有可用账号", "model", req.Model, "try", try, "err", err)
 			r.noteNoAccount(req.Model, req.Groups, err, readyAt)
@@ -634,6 +692,12 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 
 		now := time.Now()
 		d := decide(ue, p, now)
+		if ue.Kind == antigravity.KindNotFound {
+			if notFound {
+				d.action = actionReturn
+			}
+			notFound = true
+		}
 		cooldown, until := r.applyDecision(ctx, lease.Account, lease.Model, ue, d, p)
 		if ue.Kind == antigravity.KindServerError || ue.Kind == antigravity.KindRateLimit {
 			r.pool.NoteFailure(lease.Account.ID) // 账号近期的失败率，智能选号用
@@ -675,6 +739,9 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 		}
 		last = &failure{kind: ue.Kind, err: fmt.Errorf("upstream HTTP %d %s", ue.Status, ue.Kind), cooldown: cooldown}
 		lastUpstream, lastErr = c, ue
+	}
+	if last.notFound() {
+		return fail(errFromUpstream(lastErr))
 	}
 	return fail(exhaustedError(nil, last, minCooldown))
 }
@@ -757,6 +824,9 @@ func (r *Relay) applyDecision(ctx context.Context, account *pool.Account, model 
 	if d.disable != "" {
 		r.disableAccount(ctx, id, d.disable, ue.Link)
 		return 0, time.Time{}
+	}
+	if d.refreshCatalog {
+		r.refreshCatalogAfterNotFound(ctx, account)
 	}
 	if ue.Kind == antigravity.KindValidationRequired {
 		r.emit(Event{Type: EventValidationRequired, AccountID: id, Model: model, Link: ue.Link})

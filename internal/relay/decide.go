@@ -46,6 +46,8 @@ type decision struct {
 	backoff bool
 	// disable 非空时停用账号，值为停用原因。
 	disable string
+	// refreshCatalog 为真时在后台刷新这个账号的模型目录（限频，见 refreshCatalogAfterNotFound）。
+	refreshCatalog bool
 }
 
 // decide 把上游错误的分类换成下一步动作。纯函数，不读写任何状态。
@@ -53,7 +55,8 @@ type decision struct {
 // 403 一律不在本次请求里换号：如果是请求内容触发的，换号可能连累其他账号；
 // 账号状态已经更新，客户端重试时自然会换到别的号。401 先在 Generate 里刷新令牌同号重试，
 // 仍是 401 才走到这里换号。出口地区不受支持和请求内容无关：停用这个账号（出口不换就一直用不了，
-// 暂停到期还会再撞），换号重试。
+// 暂停到期还会再撞），换号重试。上游 404（找不到模型）：模型可能刚下线，刷新这个账号的目录；也可能是上游偶发，
+// 换号重试。不冷却：下线的模型目录刷新后自然不再选，偶发的不该让账号歇着。同一请求只再试一次，见 Generate。
 func decide(e antigravity.UpstreamError, p Policy, now time.Time) decision {
 	switch e.Kind {
 	case antigravity.KindTOSViolation:
@@ -80,6 +83,8 @@ func decide(e antigravity.UpstreamError, p Policy, now time.Time) decision {
 		return decision{action: actionRetry, cooldown: p.ServerErrorCooldown}
 	case antigravity.KindUnauthorized:
 		return decision{action: actionRetry}
+	case antigravity.KindNotFound:
+		return decision{action: actionRetry, refreshCatalog: true}
 	default: // 请求本身的问题，换号也一样
 		return decision{action: actionReturn}
 	}

@@ -123,7 +123,7 @@ func TestFailureSources(t *testing.T) {
 		string(antigravity.KindModelForbidden), string(antigravity.KindForbidden), string(antigravity.KindLocationUnsupported),
 		string(antigravity.KindQuotaExhausted),
 		string(antigravity.KindRateLimit), string(antigravity.KindModelCapacity), string(antigravity.KindServerError),
-		string(antigravity.KindClientError),
+		string(antigravity.KindNotFound), string(antigravity.KindClientError),
 		KindNoAccount, KindModelNotFound, KindCanceled, KindTransport, KindProxy, KindKeyQuota, KindModelNotAllowed,
 		KindClientFiltered, KindRemoteImage, KindResponseTooLarge, KindRequestRejected, KindPoolPaused, KindContextRejected,
 		KindStreamIdle,

@@ -26,7 +26,10 @@ const (
 	KindRateLimit           ErrorKind = "rate_limit"      // 429：瞬时限流
 	KindModelCapacity       ErrorKind = "model_capacity"  // 429/503：模型全局容量不足
 	KindServerError         ErrorKind = "server_error"    // 5xx、408
-	KindClientError         ErrorKind = "client_error"    // 其它 4xx：请求本身的问题
+	// KindNotFound：404 "Requested entity was not found."，上游找不到请求指向的东西，生成请求里就是模型。
+	// 2026-12-01 线上见过两种：模型刚被上游下线（目录还没刷新），和模型还在时的偶发（同一请求前后都成功）。
+	KindNotFound    ErrorKind = "not_found"
+	KindClientError ErrorKind = "client_error" // 其它 4xx：请求本身的问题
 )
 
 // UpstreamError 是对一个上游非 2xx 响应的分类结果。
@@ -135,6 +138,8 @@ func ClassifyError(status int, header http.Header, body []byte, now time.Time) U
 		e.Kind = classifyQuota(status, e, text, hasDelay, now)
 	case status == http.StatusRequestTimeout || status >= 500:
 		e.Kind = KindServerError
+	case status == http.StatusNotFound:
+		e.Kind = KindNotFound
 	default:
 		e.Kind = KindClientError
 	}

@@ -16,6 +16,7 @@ export const resultLabels: Record<string, string> = {
   rate_limit: '瞬时限流',
   model_capacity: '容量不足',
   server_error: '上游 5xx',
+  not_found: '上游 404',
   client_error: '请求错误',
   no_account: '无可用账号',
   model_not_found: '模型不存在',

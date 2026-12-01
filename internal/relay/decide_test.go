@@ -45,6 +45,8 @@ func TestDecide(t *testing.T) {
 			decision{action: actionRetry, cooldown: p.ServerErrorCooldown}},
 		{"刷新后仍 401：换号，不冷却", antigravity.UpstreamError{Kind: antigravity.KindUnauthorized},
 			decision{action: actionRetry}},
+		{"上游找不到模型：换号，刷新目录，不冷却", antigravity.UpstreamError{Kind: antigravity.KindNotFound},
+			decision{action: actionRetry, refreshCatalog: true}},
 		{"请求本身的错误：原样返回", antigravity.UpstreamError{Kind: antigravity.KindClientError},
 			decision{action: actionReturn}},
 	}
@@ -87,7 +89,7 @@ func TestErrFromUpstream(t *testing.T) {
 			antigravity.UpstreamError{Status: 400, Kind: antigravity.KindClientError, Code: "INVALID_ARGUMENT", Message: "contents is required"},
 			400, "INVALID_ARGUMENT", "contents is required"},
 		{"404 没有 status 时补上",
-			antigravity.UpstreamError{Status: 404, Kind: antigravity.KindClientError},
+			antigravity.UpstreamError{Status: 404, Kind: antigravity.KindNotFound},
 			404, "NOT_FOUND", "Not Found"},
 	}
 	for _, tc := range cases {
