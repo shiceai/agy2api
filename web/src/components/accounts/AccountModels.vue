@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Ban, ChevronRight, Info } from '@lucide/vue'
+import { Ban, Check, ChevronRight, Copy, Info } from '@lucide/vue'
 import type { Account } from '@/api/client'
 import { copyText } from '@/lib/clipboard'
 import { groupLabel, modelCatalog, type ModelEntry } from '@/lib/models'
 import { groupOrder, weeklyOut } from '@/lib/quota'
 import { resultLabel } from '@/lib/usage'
 import { cn, fmtRemaining, fmtTime } from '@/lib/utils'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Button } from '@/components/ui/button'
 import DotBadge from '@/components/DotBadge.vue'
 
 // 账号能用的模型（模型弹窗的正文）：按额度组（Gemini、Claude · GPT）列出对外的模型，每项是显示名、客户端里
-// 填的名字（点击复制）和档位；额度用完、每周额度用完、冷却中的标出状态和恢复时间，正常的不标。对这个账号不开放的
+// 填的名字（旁边的图标复制）和档位；额度用完、每周额度用完、冷却中的标出状态和恢复时间，正常的不标。对这个账号不开放的
 // 列在后面，官方客户端内部用的模型默认收起；旧目录分不出内部模型，底部说明。
 const props = defineProps<{ account: Pick<Account, 'models' | 'cooldowns' | 'quota_summary' | 'weekly_quota_on'> }>()
 
@@ -64,7 +64,7 @@ function statusOf(e: ModelEntry): Status | null {
 }
 const statuses = computed(() => new Map(catalog.value.listed.map((e) => [e.id, statusOf(e)])))
 
-// 点客户端里填的名字复制，悬停说明里提示结果。
+// 复制客户端里填的名字，图标变成对勾一会儿。
 const copied = ref('')
 async function copy(id: string) {
   if (!(await copyText(id))) return
@@ -78,29 +78,16 @@ async function copy(id: string) {
   <div v-else class="text-sm">
     <div v-for="g in groups" :key="g.key" class="border-b px-1.5 py-1.5 last:border-0">
       <div class="px-2 pt-1 pb-0.5 text-xs text-muted-foreground">{{ g.label }}</div>
-      <!-- 一项：左边是显示名，下面是客户端里填的名字（点击复制）和档位；状态靠右，放不下时折到下一行 -->
+      <!-- 一项：左边是显示名，下面是客户端里填的名字、复制图标和档位；状态靠右，放不下时折到下一行 -->
       <div v-for="e in g.entries" :key="e.id" class="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 px-2 py-1.5">
         <div class="min-w-0">
           <div v-if="e.name !== e.id">{{ e.name }}</div>
           <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-            <Tooltip disable-closing-trigger>
-              <TooltipTrigger as-child>
-                <button
-                  type="button"
-                  :class="
-                    cn(
-                      'mr-0.5 cursor-pointer rounded-sm text-left wrap-anywhere outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50',
-                      e.name !== e.id && 'text-xs text-muted-foreground',
-                    )
-                  "
-                  :aria-label="`复制 ${e.id}`"
-                  @click="copy(e.id)"
-                >
-                  {{ e.id }}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>{{ copied === e.id ? '已复制' : '客户端里填这个名字，点击复制' }}</TooltipContent>
-            </Tooltip>
+            <span :class="cn('wrap-anywhere', e.name !== e.id && 'text-xs text-muted-foreground')">{{ e.id }}</span>
+            <!-- 按钮 24px，上下各收 2px，和档位标签（20px）同高，不撑高这一行 -->
+            <Button variant="ghost" size="icon-xs" class="-my-0.5 -ml-1 text-muted-foreground" :aria-label="`复制 ${e.id}`" @click="copy(e.id)">
+              <Check v-if="copied === e.id" /><Copy v-else />
+            </Button>
             <span v-for="t in e.tiers" :key="t" class="rounded-sm bg-muted px-1.5 text-xs leading-5 text-muted-foreground">{{ t }}</span>
           </div>
         </div>
