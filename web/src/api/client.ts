@@ -515,6 +515,11 @@ export interface UsageCost {
   backfilled?: boolean
 }
 // UsageLog 是带账号邮箱和 API Key 名称的用量记录；账号或 Key 已删除时为空串。
+// UsageModel 是用量里出现过的一个请求模型（客户端填的名字）和它的请求数，用量页搜索的候选。
+export interface UsageModel {
+  model: string
+  requests: number
+}
 export interface UsageLog extends UsageRecord {
   account_email: string
   api_key_name: string

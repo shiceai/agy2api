@@ -1120,6 +1120,13 @@ on('POST', '/proxies/check', async (_m, _q, b) => {
   return proxyList()
 })
 
+// 用量里出现过的请求模型，按请求数从多到少（用量页搜索的候选）。
+on('GET', '/usage/models', (_m, q) => {
+  const since = Number(q.get('since')) || 0
+  const counts = new Map<string, number>()
+  for (const r of usage) if (r.created_at >= since && r.request_model) counts.set(r.request_model, (counts.get(r.request_model) ?? 0) + 1)
+  return { models: [...counts].sort((a, b) => b[1] - a[1]).map(([model, requests]) => ({ model, requests })) }
+})
 on('GET', '/usage/logs', (_m, q) => {
   const since = Number(q.get('since')) || 0
   const status = q.get('status')

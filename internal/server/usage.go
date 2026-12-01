@@ -30,6 +30,34 @@ func usageRange(q url.Values) (since, until int64, err error) {
 	return since, until, nil
 }
 
+// usageModelView 是用量里出现过的一个请求模型和它的请求数。
+type usageModelView struct {
+	Model    string `json:"model"`
+	Requests int64  `json:"requests"`
+}
+
+// adminUsageModels 返回 since 以来用量记录里出现过的请求模型（客户端填的名字，含别名、已下线的），按请求数从多到少，
+// 用量页搜索模型时做候选。
+func (s *Service) adminUsageModels(w http.ResponseWriter, r *http.Request) {
+	since, _, err := usageRange(r.URL.Query())
+	if err != nil {
+		adminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	stats, err := s.store.UsageByModel(r.Context(), since)
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]usageModelView, 0, len(stats))
+	for _, m := range stats {
+		if m.Model != "" {
+			out = append(out, usageModelView{Model: m.Model, Requests: m.Requests})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": out})
+}
+
 // adminUsageLogs 按条件分页返回用量记录：status=success|error，stream=stream|sync，
 // model、account_id、api_key_id、request_id 精确匹配，limit 最大 200。
 func (s *Service) adminUsageLogs(w http.ResponseWriter, r *http.Request) {

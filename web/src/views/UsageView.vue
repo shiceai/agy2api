@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { RefreshCw, X, Search, Database, FileText } from '@lucide/vue'
+import { RefreshCw, X, Database, FileText } from '@lucide/vue'
 import { api, errorMessage, type UsageLog } from '@/api/client'
 import { cn, fmtDuration, fmtNum, fmtShortTime, fmtTime, fmtTokens, todayStart } from '@/lib/utils'
 import { fmtCost } from '@/lib/cost'
 import { stickyActionCell, stickyActionHead, useColumnPrefs, type ColumnDef } from '@/lib/columns'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -26,6 +25,7 @@ import CostBreakdown from '@/components/usage/CostBreakdown.vue'
 import AffinityIcon from '@/components/usage/AffinityIcon.vue'
 import UsageDetailDialog from '@/components/usage/UsageDetailDialog.vue'
 import UsageStatus from '@/components/usage/UsageStatus.vue'
+import UsageSearch from '@/components/usage/UsageSearch.vue'
 import { PROBE_KEY_ID, PROBE_KEY_LABEL, rateOf, reasoningClass, reasoningText, uaShort } from '@/lib/usage'
 
 type RangeKey = '1h' | 'today' | '24h' | '7d' | '30d'
@@ -93,7 +93,6 @@ const stream = ref<'all' | 'stream' | 'sync'>('all')
 const protocol = ref<'all' | 'gemini' | 'anthropic' | 'openai' | 'openai_responses'>('all')
 const dimFilters = ref<Partial<Record<Dimension, DimFilter>>>({})
 const activeDims = computed(() => (['model', 'account', 'apiKey'] as const).filter((d) => dimFilters.value[d]))
-const requestIdInput = ref('')
 const requestId = ref('')
 // 本次查询的起点：换时间范围或刷新时更新，翻页、筛选沿用，保证分页结果稳定。
 const since = ref(0)
@@ -185,7 +184,7 @@ function applyQuery() {
     dimFilters.value = { ...dimFilters.value, apiKey: { id, value: '', label } }
   }
   if (typeof q.request_id === 'string' && q.request_id.trim()) {
-    requestId.value = requestIdInput.value = q.request_id.trim()
+    requestId.value = q.request_id.trim()
   }
 }
 onMounted(() => {
@@ -242,13 +241,17 @@ function removeFilter(dim: Dimension) {
   dimFilters.value = next
   applyFilters()
 }
-function applyRequestId() {
-  requestId.value = requestIdInput.value.trim()
+// 搜索里选中的账号、Key、模型：加上（或替换同一字段的）筛选，不像点记录那样再选一次就取消。
+function setDimFilter(dim: Dimension, id: number, value: string, label: string) {
+  dimFilters.value = { ...dimFilters.value, [dim]: { id, value, label } }
+  applyFilters()
+}
+function searchRequestId(id: string) {
+  requestId.value = id
   applyFilters()
 }
 function clearRequestId() {
   requestId.value = ''
-  requestIdInput.value = ''
   applyFilters()
 }
 function clearFilters() {
@@ -257,7 +260,6 @@ function clearFilters() {
   protocol.value = 'all'
   dimFilters.value = {}
   requestId.value = ''
-  requestIdInput.value = ''
   applyFilters()
 }
 function goPage(p: number) {
@@ -317,10 +319,10 @@ const protocolLabel = (p: string) => protocolLabels[p] ?? 'Gemini'
         <SegmentedControl :model-value="status" :options="statusOptions" label="状态" @update:model-value="setStatus" />
         <SegmentedControl :model-value="stream" :options="streamOptions" label="类型" @update:model-value="setStream" />
         <SegmentedControl :model-value="protocol" :options="protocolOptions" label="接口" @update:model-value="setProtocol" />
-        <form class="relative min-w-0 flex-1 basis-48 sm:max-w-64" @submit.prevent="applyRequestId">
-          <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input v-model="requestIdInput" placeholder="按请求 ID 查找，回车确认" class="h-8 pl-8" aria-label="请求 ID" />
-        </form>
+        <!-- 搜索账号、Key、模型或请求 ID：选中后和点记录里的值一样加上筛选 -->
+        <div class="min-w-0 flex-1 basis-48 sm:max-w-72">
+          <UsageSearch :since="since" @filter="setDimFilter" @request-id="searchRequestId" />
+        </div>
       </div>
       <div v-if="hasFilter" class="flex flex-wrap items-center gap-2 text-xs">
         <!-- 每个字段一个条件标签，各自可取消 -->

@@ -98,6 +98,20 @@ func TestUsageEndpoints(t *testing.T) {
 			t.Errorf("%s 应返回 400，实际 %d", q, resp.StatusCode)
 		}
 	}
+	// 搜索候选：出现过的请求模型（客户端填的名字），按请求数从多到少；起点之后没有记录时为空。
+	var models struct {
+		Models []usageModelView `json:"models"`
+	}
+	decode(t, doReq(t, srv, http.MethodGet, "/api/admin/usage/models", nil, ""), &models)
+	if len(models.Models) != 2 || models.Models[0] != (usageModelView{Model: "gemini-3-pro-high", Requests: 2}) ||
+		models.Models[1] != (usageModelView{Model: "gemini-3-pro", Requests: 1}) {
+		t.Fatalf("请求模型候选不对：%+v", models)
+	}
+	future := fmt.Sprintf("/api/admin/usage/models?since=%d", time.Now().Add(time.Hour).UnixMilli())
+	decode(t, doReq(t, srv, http.MethodGet, future, nil, ""), &models)
+	if len(models.Models) != 0 {
+		t.Fatalf("起点之后没有记录时应为空：%+v", models)
+	}
 }
 
 // 概览：趋势固定 24 个连续小时、最后一个是当前小时；超出范围的记录不计入，各小时请求数之和等于近 24 小时请求数。
