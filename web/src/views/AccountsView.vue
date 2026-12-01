@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, Ellipsis, FileText, Stethoscope, FolderInput, Folders, Minus, Network, RefreshCw, Tag, Trash2, Plus, Power, PowerOff } from '@lucide/vue'
+import { Check, Ellipsis, FileText, Stethoscope, FolderInput, Folders, Minus, Network, RefreshCw, Tag, Tags, Trash2, Plus, Power, PowerOff } from '@lucide/vue'
 import { toast, type ExternalToast } from 'vue-sonner'
 import {
   api,
@@ -49,6 +49,7 @@ import ProbeDialog from '@/components/accounts/ProbeDialog.vue'
 import AssignProxyDialog from '@/components/accounts/AssignProxyDialog.vue'
 import BatchTagsDialog from '@/components/accounts/BatchTagsDialog.vue'
 import GroupsDialog from '@/components/accounts/GroupsDialog.vue'
+import TagsDialog from '@/components/accounts/TagsDialog.vue'
 import SetGroupDialog from '@/components/accounts/SetGroupDialog.vue'
 import SelectionBar from '@/components/SelectionBar.vue'
 import SegmentedControl from '@/components/SegmentedControl.vue'
@@ -197,6 +198,12 @@ function openProbe(a: Account) {
 const showGroups = ref(false)
 const showSetGroup = ref(false)
 const showTags = ref(false)
+// 管理标签（改名、删除）；正按改掉或删掉的标签筛选时，筛选跟着改成新名字或去掉。
+const showTagManager = ref(false)
+function onTagChanged(from: string, to: string) {
+  if (tagFilter.value.toLowerCase() === from.toLowerCase()) setFilter('tag', to)
+  load()
+}
 const addTab = ref<'google' | 'import'>('google')
 // refresh token 已失效的账号重新走一遍 Google 登录：邮箱相同会换上新凭据，并重新启用。
 function reauthorize() {
@@ -398,7 +405,9 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     <PageActions>
       <!-- 显示列只对表格有用：和表格同一个容器查询，卡片布局时不显示 -->
       <div class="hidden @min-[68rem]/main:block"><ColumnSettings v-model="columns" :defs="columnDefs" /></div>
-      <Button variant="outline" size="sm" @click="showGroups = true"><Folders />分组</Button>
+      <!-- 分组、标签：手机上顶栏放不下，只显示图标 -->
+      <Button variant="outline" size="sm" class="max-sm:px-2" @click="showGroups = true"><Folders /><span class="max-sm:sr-only">分组</span></Button>
+      <Button variant="outline" size="sm" class="max-sm:px-2" @click="showTagManager = true"><Tags /><span class="max-sm:sr-only">标签</span></Button>
       <Button size="sm" @click="showAdd = true"><Plus />添加账号</Button>
     </PageActions>
 
@@ -673,6 +682,13 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     <AssignProxyDialog v-model:open="showAssign" :ids="[...selected]" :proxies="proxies" @done="load" />
     <ProbeDialog v-if="probeAccount" v-model:open="probeOpen" :account="probeAccount" @changed="load" />
     <GroupsDialog v-model:open="showGroups" :groups="groups" @changed="load" />
+    <TagsDialog
+      v-model:open="showTagManager"
+      :accounts="accounts"
+      @renamed="onTagChanged"
+      @removed="(tag) => onTagChanged(tag, '')"
+      @filter="(tag) => setFilter('tag', tag)"
+    />
     <SetGroupDialog v-model:open="showSetGroup" :ids="[...selected]" :groups="groups" @done="load" @manage="showGroups = true" />
     <BatchTagsDialog v-model:open="showTags" :ids="[...selected]" :accounts="accounts" @done="load" />
     <AccountSheet

@@ -990,6 +990,25 @@ on('DELETE', '/account-groups/(\\d+)', (m) => {
   for (const a of accounts) if (a.group_id === id) a.group_id = 0
   return ok
 })
+// 标签全局改名、删除，不分大小写；改成账号已有的标签时合并，位置不变。
+on('POST', '/account-tags/rename', (_m, _q, b) => {
+  const from = String(b.from ?? '').trim().toLowerCase()
+  const to = demoTags([String(b.to ?? '')])[0] ?? fail(400, '请填写新的标签名')
+  const users = accounts.filter((a) => a.tags.some((t) => t.toLowerCase() === from))
+  if (!from || !users.length) fail(404, '没有账号带这个标签')
+  for (const a of users) {
+    const merge = a.tags.some((t) => t.toLowerCase() === to.toLowerCase() && t.toLowerCase() !== from)
+    a.tags = merge ? a.tags.filter((t) => t.toLowerCase() !== from) : a.tags.map((t) => (t.toLowerCase() === from ? to : t))
+  }
+  return { affected: users.length }
+})
+on('POST', '/account-tags/delete', (_m, _q, b) => {
+  const tag = String(b.tag ?? '').trim().toLowerCase()
+  const users = accounts.filter((a) => a.tags.some((t) => t.toLowerCase() === tag))
+  if (!tag || !users.length) fail(404, '没有账号带这个标签')
+  for (const a of users) a.tags = a.tags.filter((t) => t.toLowerCase() !== tag)
+  return { affected: users.length }
+})
 
 on('GET', '/keys', () => ({ keys: keys.map(keyView) }))
 function keySettings(b: Body): ApiKeySettings {
