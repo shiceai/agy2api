@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Check, Circle, CircleAlert, CircleCheck, CircleX, Copy, ExternalLink, LoaderCircle } from '@lucide/vue'
+import { Check, Circle, CircleAlert, CircleCheck, CircleX, Copy, ExternalLink, FileUp, LoaderCircle } from '@lucide/vue'
 import { api, type ImportResult, type OAuthStart, type Proxy } from '@/api/client'
 import { modelCount } from '@/lib/models'
 import { choiceOf, freeProxies } from '@/lib/proxy'
 import ProxyChoiceSelect from '@/components/proxies/ProxyChoiceSelect.vue'
 import { copyText } from '@/lib/clipboard'
+import { cn } from '@/lib/utils'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -106,30 +107,96 @@ interface Item {
 const importText = ref('')
 const importPlaceholder = '1//0e…（每行一个）或 {"refresh_token":"…"}'
 const importError = ref('')
+// fileNote 是读取凭据文件的结果（读了几个文件、共几个账号），fileInput 是隐藏的文件选择框，dragging 是文件正拖在输入框上。
+const fileNote = ref('')
+const fileInput = ref<HTMLInputElement | null>(null)
+const dragging = ref(false)
 const items = ref<Item[]>([])
 const importing = ref(false)
 const doneCount = computed(() => items.value.filter((i) => i.state === 'ok' || i.state === 'error').length)
 
-// 每行一个 refresh token；以 { 或 [ 开头的按 JSON 解析（凭据导出的单个对象或数组），只取导入用得到的字段。
-function parse(text: string): Item[] {
+// 凭据里导入用得到的字段；email 只用来显示是哪个账号，不发给服务端。
+const credentialKeys = ['email', 'refresh_token', 'client_id', 'client_secret', 'project_id', 'user_project_id']
+
+// credentialsOf 解析粘贴或文件里的凭据：以 { 或 [ 开头的按 JSON（凭据导出的单个对象或数组），只取 credentialKeys；
+// 否则每行一个 refresh token。JSON 不合法时抛错。
+function credentialsOf(text: string): Record<string, unknown>[] {
   const t = text.trim()
-  const item = (label: string, body: Record<string, unknown>): Item => ({ label, body, state: 'pending', status: '等待', detail: '' })
+  if (!t) return []
   if (t.startsWith('{') || t.startsWith('[')) {
-    const v: unknown = JSON.parse(t)
+    let v: unknown
+    try {
+      v = JSON.parse(t)
+    } catch {
+      throw new Error('不是有效的 JSON')
+    }
     const list = (Array.isArray(v) ? v : [v]) as Record<string, unknown>[]
-    return list.map((o, i) => {
+    return list.map((o) => {
       const pick: Record<string, unknown> = {}
-      for (const k of ['refresh_token', 'client_id', 'client_secret', 'project_id', 'user_project_id']) {
+      for (const k of credentialKeys) {
         if (o?.[k] != null) pick[k] = o[k]
       }
-      return item(typeof o?.email === 'string' && o.email ? o.email : `第 ${i + 1} 个`, pick)
+      return pick
     })
   }
   return t
     .split(/\r?\n/)
-    .map((s) => s.trim())
+    .map((line) => line.trim())
     .filter(Boolean)
-    .map((rt, i) => item(`第 ${i + 1} 行`, { refresh_token: rt }))
+    .map((rt) => ({ refresh_token: rt }))
+}
+
+function parse(text: string): Item[] {
+  return credentialsOf(text).map(({ email, ...body }, i) => ({
+    label: typeof email === 'string' && email ? email : `第 ${i + 1} 个`,
+    body,
+    state: 'pending',
+    status: '等待',
+    detail: '',
+  }))
+}
+
+// readFiles 读凭据文件（.json 单个对象或数组，或每行一个 refresh token 的文本），和输入框里已有的合并成一个 JSON 数组
+// （按 refresh token 去重），由使用者确认后点导入。只在浏览器里读，不单独上传文件。读不了、没有 refresh_token 的文件
+// 写出文件名和原因，其它照常读。
+async function readFiles(files: File[]) {
+  if (!files.length || importing.value) return
+  importError.value = ''
+  fileNote.value = ''
+  let existing: Record<string, unknown>[]
+  try {
+    existing = credentialsOf(importText.value)
+  } catch {
+    importError.value = '输入框里的内容不是有效的 JSON，先改好或清空再选文件'
+    return
+  }
+  const read: Record<string, unknown>[] = []
+  const failed: string[] = []
+  for (const file of files) {
+    try {
+      const creds = credentialsOf(await file.text())
+      if (!creds.some((c) => typeof c.refresh_token === 'string' && c.refresh_token)) throw new Error('没有 refresh_token')
+      read.push(...creds)
+    } catch (e) {
+      failed.push(`${file.name}（${(e as Error).message}）`)
+    }
+  }
+  if (read.length) {
+    const seen = new Set<unknown>()
+    const all = [...existing, ...read].filter((c) => !seen.has(c.refresh_token) && seen.add(c.refresh_token))
+    importText.value = JSON.stringify(all, null, 2)
+    fileNote.value = `已读取 ${files.length - failed.length} 个文件，共 ${read.length} 个账号`
+  }
+  if (failed.length) importError.value = `读不了：${failed.join('、')}`
+}
+function onPick(e: Event) {
+  const input = e.target as HTMLInputElement
+  readFiles([...(input.files ?? [])])
+  input.value = '' // 同一个文件可以再选一次
+}
+function onDrop(e: DragEvent) {
+  dragging.value = false
+  readFiles([...(e.dataTransfer?.files ?? [])])
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -137,6 +204,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 // 逐个导入，间隔 2 秒，不一起打到上游。
 async function runImport() {
   importError.value = ''
+  fileNote.value = ''
   let list: Item[]
   try {
     list = parse(importText.value)
@@ -260,16 +328,24 @@ onBeforeUnmount(() => window.clearInterval(timer))
       </TabsContent>
 
       <TabsContent value="import" class="min-w-0 space-y-2">
-        <Label for="import-credential">凭据</Label>
-        <!-- 随内容长高，从约 6 行到约 16 行，再多在框内滚动，粘贴大段 JSON 时弹窗不会超出屏幕 -->
+        <div class="flex items-center justify-between gap-2">
+          <Label for="import-credential">凭据</Label>
+          <Button variant="outline" size="xs" :disabled="importing" @click="fileInput?.click()"><FileUp />选择文件</Button>
+          <input ref="fileInput" type="file" multiple accept=".json,.txt,application/json,text/plain" class="hidden" @change="onPick" />
+        </div>
+        <!-- 随内容长高，从约 6 行到约 16 行，再多在框内滚动，粘贴大段 JSON 时弹窗不会超出屏幕。凭据文件也可以直接拖进来 -->
         <Textarea
           id="import-credential"
           v-model="importText"
           :disabled="importing"
-          class="max-h-72 min-h-28 overflow-y-auto font-mono text-xs break-all"
+          :class="cn('max-h-72 min-h-28 overflow-y-auto font-mono text-xs break-all', dragging && 'border-ring ring-3 ring-ring/50')"
           :placeholder="importPlaceholder"
+          @dragover.prevent="dragging = !importing"
+          @dragleave="dragging = false"
+          @drop.prevent="onDrop"
         />
-        <p class="text-xs text-muted-foreground">每行一个 refresh token，或 JSON 凭据（单个或数组），多个账号逐个导入。</p>
+        <p class="text-xs text-muted-foreground">每行一个 refresh token，或 JSON 凭据（单个或数组），文件可直接拖进来。</p>
+        <p v-if="fileNote" class="text-xs text-muted-foreground">{{ fileNote }}</p>
         <p v-if="importError" class="text-sm text-destructive">{{ importError }}</p>
         <ul v-if="items.length" class="divide-y rounded-md border text-sm" aria-live="polite">
           <li v-for="(it, i) in items" :key="i" class="flex gap-2 px-3 py-2">
