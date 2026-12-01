@@ -114,7 +114,7 @@ func (p *Pool) rotate(candidates []candidate) candidate {
 
 // load 返回账号占用的并发比例（0～1）。调用方持有 p.mu。
 func (p *Pool) load(a *Account) float64 {
-	limit := p.Limit(a.Account)
+	limit := p.Limit(a)
 	if limit <= 0 {
 		return 0
 	}

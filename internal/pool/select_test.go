@@ -203,7 +203,7 @@ func TestConcurrencyLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.reload()
-	f.pool.SetDefaultConcurrency(2)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(2))
 
 	var leases []*Lease
 	for range 3 {
@@ -227,7 +227,7 @@ func TestConcurrencyLimit(t *testing.T) {
 	if err != nil || l.Account.ID != leases[0].Account.ID {
 		t.Fatalf("归还后应能再选到同一账号：%v %v", l, err)
 	}
-	if got := f.pool.InFlight(leases[0].Account.ID); got != f.pool.Limit(leases[0].Account.Account) {
+	if got := f.pool.InFlight(leases[0].Account.ID); got != f.pool.Limit(leases[0].Account) {
 		t.Fatalf("重复归还不应多减：%d", got)
 	}
 }
@@ -238,7 +238,7 @@ func TestInFlightAll(t *testing.T) {
 	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	b := f.addAccount("b@example.com", "p-b", "enabled", "gemini-2.5-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(5)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
 
 	if got := f.pool.InFlightAll(); len(got) != 0 {
 		t.Fatalf("没有进行中的请求时应为空，实际 %v", got)
@@ -281,7 +281,7 @@ func TestAcquireWaitsForSlot(t *testing.T) {
 	f := newFixture(t)
 	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(1)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(1))
 	held, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -383,7 +383,7 @@ func TestPreferAccount(t *testing.T) {
 	f.reload()
 	f.pool.cooldowns = map[cooldownKey]cooldown{}
 
-	f.pool.SetDefaultConcurrency(1)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(1))
 	held, err := f.pool.Select(nil, "gemini-3-flash", "medium", map[int64]bool{a: true}, 0)
 	if err != nil || held.Account.ID != b {
 		t.Fatalf("hold b: %v", err)

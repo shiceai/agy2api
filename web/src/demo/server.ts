@@ -416,13 +416,18 @@ for (const k of keys) k.last_used_at = Math.max(0, ...usage.filter((r) => r.api_
 
 let tierSettings: Settings = { default_tier: 'medium', model_tiers: {} }
 const schedulingDefaults: Scheduling = {
-  token_refresh_early: true, token_refresh_min_lead: 300, token_refresh_max_lead: 900, concurrency: 15, slot_wait: 30,
+  token_refresh_early: true, token_refresh_min_lead: 300, token_refresh_max_lead: 900,
+  concurrency_free: 5, concurrency_pro: 10, concurrency_ultra: 20, concurrency: 10, slot_wait: 30,
   max_attempts: 3, cooldown_wait: 30, rate_limit_base: 60, rate_limit_max: 300, server_error_cooldown: 30,
   validation_cooldown: 600, model_forbidden_cooldown: 300, quota_refresh: 900, low_quota: 10, stream_idle: 120,
   require_proxy: false, strategy: 'round_robin', sticky: true, sticky_mode: 'strict', sticky_ttl: 3600, weekly_quota: false,
   tos_pause: false, tos_pause_hours: 6,
 }
 let scheduling: Scheduling = { ...schedulingDefaults }
+// 按套餐档次的默认并发上限，和服务端一样认不出档次的按 Pro。
+const concurrencyDefaults = () => ({ free: scheduling.concurrency_free, pro: scheduling.concurrency_pro, ultra: scheduling.concurrency_ultra })
+const defaultLimit = (a: DemoAccount) =>
+  a.subscription?.tier === 'free' ? scheduling.concurrency_free : a.subscription?.tier === 'ultra' ? scheduling.concurrency_ultra : scheduling.concurrency_pro
 let clientFilter: ClientFilter = { enabled: false, mode: 'rewrite', use_default_keywords: true, rules: '' }
 let systemPrompt: SystemPrompt = { enabled: true, mode: 'as_user', template: '' }
 // 内置官方基线（演示站只取开头做预览，完整内容见自建实例）。
@@ -538,7 +543,7 @@ function demoWarmup(a: DemoAccount, now: number): WarmupState | undefined {
   let progress = warmup.age_minutes > 0 ? Math.min(ageMin / warmup.age_minutes, 1) : 0
   if (warmup.successes > 0) progress = Math.max(progress, Math.min(successes / warmup.successes, 1))
   if (progress >= 1) return undefined
-  const normal = a.max_concurrency || scheduling.concurrency
+  const normal = a.max_concurrency || defaultLimit(a)
   const initial = Math.max(warmup.initial_concurrency, 1)
   const limit = initial >= normal ? normal : Math.min(normal, initial + Math.round((normal - initial) * progress))
   const interval = Math.round(warmup.initial_interval_ms + (warmup.min_interval_ms - warmup.initial_interval_ms) * progress)
@@ -665,7 +670,7 @@ function overview(since: number): Overview {
   }
   const pool: PoolStatus = {
     total: accounts.length, available: 0, cooling: 0, warming: 0, paused: 0, disabled: 0, banned: 0, token_invalid: 0, unsynced: 0,
-    slots: 0, in_flight: lv.total, default_concurrency: scheduling.concurrency,
+    slots: 0, in_flight: lv.total, concurrency_defaults: concurrencyDefaults(),
   }
   for (const a of accounts) {
     const c = demoClass(a, now)
@@ -681,7 +686,7 @@ function overview(since: number): Overview {
     }
     pool[c]++
     const w = demoWarmup(a, now)
-    pool.slots += w ? w.limit : a.max_concurrency || scheduling.concurrency
+    pool.slots += w ? w.limit : a.max_concurrency || defaultLimit(a)
   }
   const totals = summarize(usage)
   for (const k of Object.keys(demoArchived) as (keyof UsageSummary)[]) totals[k] += demoArchived[k]
@@ -844,7 +849,7 @@ on('GET', '/overview', (_m, q) => overview(Number(q.get('since')) || 0))
 on('GET', '/live', () => tickLive())
 
 on('GET', '/accounts', (): AccountList => ({
-  accounts: accounts.map(accountView), default_concurrency: scheduling.concurrency, low_quota: scheduling.low_quota,
+  accounts: accounts.map(accountView), concurrency_defaults: concurrencyDefaults(), low_quota: scheduling.low_quota,
   quota_refresh: scheduling.quota_refresh, weekly_quota: scheduling.weekly_quota,
 }))
 on('POST', '/accounts/(\\d+)/(enable|disable)', (m) => {
@@ -1223,7 +1228,13 @@ on('PUT', '/settings', (_m, _q, b): SettingsResponse => {
 })
 on('GET', '/settings/scheduling', (): SchedulingResponse => ({ settings: scheduling, defaults: schedulingDefaults }))
 on('PUT', '/settings/scheduling', (_m, _q, b): SchedulingResponse => {
-  scheduling = { ...scheduling, ...(b as Partial<Scheduling>) }
+  const given = b as Partial<Scheduling>
+  scheduling = { ...scheduling, ...given }
+  // 只给了统一的上限（旧客户端）时三档都用它；统一的上限跟着写成 Pro 档，和服务端一样。
+  if (given.concurrency !== undefined && given.concurrency_free === undefined && given.concurrency_pro === undefined && given.concurrency_ultra === undefined) {
+    scheduling.concurrency_free = scheduling.concurrency_pro = scheduling.concurrency_ultra = given.concurrency
+  }
+  scheduling.concurrency = scheduling.concurrency_pro
   scheduling.sticky = scheduling.sticky_mode !== 'off'
   return { settings: scheduling, defaults: schedulingDefaults }
 })

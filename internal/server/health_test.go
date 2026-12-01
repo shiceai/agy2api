@@ -106,7 +106,8 @@ func TestSchedulingSettings(t *testing.T) {
 		Defaults schedulingView `json:"defaults"`
 	}
 	decode(t, doReq(t, srv, http.MethodGet, "/api/admin/settings/scheduling", nil, ""), &got)
-	if got.Settings != got.Defaults || got.Defaults.Concurrency != 15 || !got.Defaults.TokenRefreshEarly ||
+	if got.Settings != got.Defaults || got.Defaults.ConcurrencyFree != 5 || got.Defaults.ConcurrencyPro != 10 ||
+		got.Defaults.ConcurrencyUltra != 20 || got.Defaults.Concurrency != 10 || !got.Defaults.TokenRefreshEarly ||
 		got.Defaults.TokenRefreshMinLead != 300 || got.Defaults.TokenRefreshMaxLead != 900 ||
 		got.Defaults.QuotaRefresh != 900 || got.Defaults.LowQuota != 10 || got.Defaults.Strategy != pool.StrategyRoundRobin {
 		t.Fatalf("未配置时应为默认值：%+v", got)
@@ -115,6 +116,8 @@ func TestSchedulingSettings(t *testing.T) {
 	for _, bad := range []string{
 		`{"concurrency":0}`,
 		`{"concurrency":65}`,
+		`{"concurrency_free":0}`,
+		`{"concurrency_ultra":65}`,
 		`{"token_refresh_min_lead":600,"token_refresh_max_lead":300}`,
 		`{"rate_limit_base":120,"rate_limit_max":60}`,
 		`{"max_attempts":11}`,
@@ -131,11 +134,13 @@ func TestSchedulingSettings(t *testing.T) {
 	resp := doReq(t, srv, http.MethodPut, "/api/admin/settings/scheduling", nil,
 		`{"token_refresh_early":false,"concurrency":4,"server_error_cooldown":0,"quota_refresh":0,"low_quota":20,"strategy":"smart"}`)
 	decode(t, resp, &got)
-	if got.Settings.Concurrency != 4 || got.Settings.TokenRefreshEarly || got.Settings.ServerErrorCooldown != 0 || got.Settings.MaxAttempts != 3 {
+	// 只给统一的并发上限（旧客户端、升级前存的设置）：三档都用它。
+	if got.Settings.ConcurrencyFree != 4 || got.Settings.ConcurrencyPro != 4 || got.Settings.ConcurrencyUltra != 4 || got.Settings.Concurrency != 4 ||
+		got.Settings.TokenRefreshEarly || got.Settings.ServerErrorCooldown != 0 || got.Settings.MaxAttempts != 3 {
 		t.Fatalf("应只改给出的字段：%+v", got.Settings)
 	}
 	p := svc.relay.Policy()
-	if p.Concurrency != 4 || p.TokenRefresh.Early || p.ServerErrorCooldown != 0 || p.QuotaRefresh != 0 || p.LowQuota != 0.2 || p.Strategy != pool.StrategySmart {
+	if p.Concurrency != pool.UniformConcurrency(4) || p.TokenRefresh.Early || p.ServerErrorCooldown != 0 || p.QuotaRefresh != 0 || p.LowQuota != 0.2 || p.Strategy != pool.StrategySmart {
 		t.Fatalf("修改应立即生效：%+v", p)
 	}
 
@@ -145,8 +150,24 @@ func TestSchedulingSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close(context.Background())
-	if p := other.relay.Policy(); p.Concurrency != 4 || p.TokenRefresh.Early {
+	if p := other.relay.Policy(); p.Concurrency != pool.UniformConcurrency(4) || p.TokenRefresh.Early {
 		t.Fatalf("重启后应从库加载：%+v", p)
+	}
+
+	// 按档次分别设置：统一的上限跟着写成 Pro 档（撤销升级后的旧版本读它），重启后照样生效。
+	resp = doReq(t, srv, http.MethodPut, "/api/admin/settings/scheduling", nil, `{"concurrency_free":3,"concurrency_pro":8,"concurrency_ultra":16}`)
+	decode(t, resp, &got)
+	want := pool.TierConcurrency{Free: 3, Pro: 8, Ultra: 16}
+	if got.Settings.Concurrency != 8 || svc.relay.Policy().Concurrency != want {
+		t.Fatalf("按档次设置：%+v %+v", got.Settings, svc.relay.Policy().Concurrency)
+	}
+	again, err := NewService(context.Background(), svc.cfg, st, svc.enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close(context.Background())
+	if p := again.relay.Policy(); p.Concurrency != want {
+		t.Fatalf("重启后按档次的上限应从库加载：%+v", p.Concurrency)
 	}
 }
 
@@ -203,12 +224,15 @@ func TestAccountSettings(t *testing.T) {
 	importAndKey(t, srv)
 
 	var list struct {
-		Accounts           []accountView `json:"accounts"`
-		DefaultConcurrency int           `json:"default_concurrency"`
+		Accounts            []accountView        `json:"accounts"`
+		ConcurrencyDefaults pool.TierConcurrency `json:"concurrency_defaults"`
 	}
 	decode(t, doReq(t, srv, http.MethodGet, "/api/admin/accounts", nil, ""), &list)
-	if list.DefaultConcurrency != 15 || list.Accounts[0].MaxConcurrency != 0 {
-		t.Fatalf("默认应跟随全局 15：%+v", list)
+	if list.ConcurrencyDefaults != pool.DefaultConcurrency || list.Accounts[0].MaxConcurrency != 0 {
+		t.Fatalf("默认应跟随按档次的默认值：%+v", list)
+	}
+	if limit := svc.relay.ConcurrencyLimit(list.Accounts[0].ID); limit != pool.DefaultConcurrency.Pro {
+		t.Fatalf("Pro 账号应按 Pro 档的默认值 %d，实际 %d", pool.DefaultConcurrency.Pro, limit)
 	}
 	id := strconv.FormatInt(list.Accounts[0].ID, 10)
 
@@ -235,7 +259,7 @@ func TestAccountSettings(t *testing.T) {
 		}
 	}
 	decode(t, doReq(t, srv, http.MethodPut, "/api/admin/accounts/"+id+"/settings", nil, `{"max_concurrency":0}`), &updated)
-	if updated.Account.MaxConcurrency != 0 || svc.relay.ConcurrencyLimit(list.Accounts[0].ID) != 15 {
+	if updated.Account.MaxConcurrency != 0 || svc.relay.ConcurrencyLimit(list.Accounts[0].ID) != pool.DefaultConcurrency.Pro {
 		t.Fatalf("设回 0 应跟随全局：%+v", updated.Account)
 	}
 }

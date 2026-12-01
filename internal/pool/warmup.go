@@ -67,7 +67,7 @@ func (p *Pool) WarmupStatus(now time.Time) map[int64]WarmupState {
 		if prog >= 1 {
 			continue
 		}
-		normal := p.Limit(a.Account)
+		normal := p.Limit(a)
 		var age time.Duration
 		if a.CreatedAt > 0 {
 			age = now.Sub(time.UnixMilli(a.CreatedAt))

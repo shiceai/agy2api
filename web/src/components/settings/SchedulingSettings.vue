@@ -18,7 +18,9 @@ interface Form {
   early: boolean
   minLead: number
   maxLead: number
-  concurrency: number
+  concFree: number
+  concPro: number
+  concUltra: number
   slotWait: number
   maxAttempts: number
   cooldownWait: number
@@ -71,7 +73,9 @@ function toForm(s: Scheduling): Form {
     early: s.token_refresh_early,
     minLead: s.token_refresh_min_lead / MIN,
     maxLead: s.token_refresh_max_lead / MIN,
-    concurrency: s.concurrency,
+    concFree: s.concurrency_free,
+    concPro: s.concurrency_pro,
+    concUltra: s.concurrency_ultra,
     slotWait: s.slot_wait,
     maxAttempts: s.max_attempts,
     cooldownWait: s.cooldown_wait,
@@ -100,7 +104,10 @@ function toApi(f: Form): Scheduling {
     token_refresh_early: f.early,
     token_refresh_min_lead: r(f.minLead * MIN),
     token_refresh_max_lead: r(f.maxLead * MIN),
-    concurrency: r(f.concurrency),
+    concurrency_free: r(f.concFree),
+    concurrency_pro: r(f.concPro),
+    concurrency_ultra: r(f.concUltra),
+    concurrency: r(f.concPro),
     slot_wait: r(f.slotWait),
     max_attempts: r(f.maxAttempts),
     cooldown_wait: r(f.cooldownWait),
@@ -143,7 +150,7 @@ const problem = computed(() => {
   const checks: [boolean, string][] = [
     [inRange(f.minLead, 1, 30), '提前量的下限应在 1～30 分钟'],
     [inRange(f.maxLead, f.minLead, 50), '提前量的上限不能小于下限，最多 50 分钟'],
-    [inRange(f.concurrency, 1, 64), '并发上限应在 1～64'],
+    [inRange(f.concFree, 1, 64) && inRange(f.concPro, 1, 64) && inRange(f.concUltra, 1, 64), '并发上限应在 1～64'],
     [inRange(f.slotWait, 0, 120), '等待时间应在 0～120 秒'],
     [!f.idleOn || inRange(f.idleSecs, 30, 600), '流式空闲超时应在 30～600 秒'],
     [!f.quotaOn || inRange(f.quotaEvery, 5, 120), '额度刷新间隔应在 5～120 分钟'],
@@ -247,10 +254,17 @@ function restoreDefaults() {
 
       <SettingCard title="并发">
         <template #info>
-          <p>一个账号同时处理的请求数，流式请求读完才释放名额。账号列表里可以给单个账号另设上限，没设的用这里的值。</p>
+          <p>一个账号同时处理的请求数，流式请求读完才释放名额。按账号的套餐取默认上限：Free 的额度小，上限低一些能少撞限流。</p>
+          <p>账号列表里可以给单个账号另设上限，没设的用这里的值。还没查到套餐的账号按 Pro。</p>
         </template>
-        <SettingRow label="每个账号的并发上限" description="账号可以单独设置" input-id="sched-concurrency">
-          <UnitInput id="sched-concurrency" v-model="form.concurrency" unit="个" :min="1" :max="64" />
+        <SettingRow label="Free 账号的并发上限" description="含降档的账号" input-id="sched-conc-free">
+          <UnitInput id="sched-conc-free" v-model="form.concFree" unit="个" :min="1" :max="64" />
+        </SettingRow>
+        <SettingRow label="Pro 账号的并发上限" description="还没查到套餐的也按它" input-id="sched-conc-pro">
+          <UnitInput id="sched-conc-pro" v-model="form.concPro" unit="个" :min="1" :max="64" />
+        </SettingRow>
+        <SettingRow label="Ultra 账号的并发上限" input-id="sched-conc-ultra">
+          <UnitInput id="sched-conc-ultra" v-model="form.concUltra" unit="个" :min="1" :max="64" />
         </SettingRow>
         <SettingRow label="并发满时最多等待" description="超时返回 429，0 表示不等" input-id="sched-wait">
           <UnitInput id="sched-wait" v-model="form.slotWait" unit="秒" :min="0" :max="120" />

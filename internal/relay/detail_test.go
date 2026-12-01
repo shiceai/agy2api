@@ -61,7 +61,7 @@ func TestUsageDetailOnSuccess(t *testing.T) {
 	if tm.UpstreamMs == nil || *tm.UpstreamMs != 42 {
 		t.Fatalf("应记上游 Server-Timing 的处理时长 42ms：%v", tm.UpstreamMs)
 	}
-	if d.Slot == nil || d.Slot.InUse != 1 || d.Slot.Limit != DefaultPolicy().Concurrency {
+	if d.Slot == nil || d.Slot.InUse != 1 || d.Slot.Limit != DefaultPolicy().Concurrency.Pro {
 		t.Fatalf("并发快照应为 1 / 默认上限：%+v", d.Slot)
 	}
 	if d.ResponseID != "resp-a" || d.TraceID != "trace-a" {

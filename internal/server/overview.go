@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/shiceai/agy2api/internal/antigravity"
+	"github.com/shiceai/agy2api/internal/pool"
 	"github.com/shiceai/agy2api/internal/relay"
 	"github.com/shiceai/agy2api/internal/store"
 )
@@ -68,8 +69,8 @@ type poolView struct {
 	// Slots 是能接请求的账号（可用、冷却、预热）的并发上限之和（预热中的按压低后的），InFlight 是进行中的请求数。
 	Slots    int `json:"slots"`
 	InFlight int `json:"in_flight"`
-	// DefaultConcurrency 是账号没有单独设置时的并发上限（设置 → 账号调度）。
-	DefaultConcurrency int `json:"default_concurrency"`
+	// ConcurrencyDefaults 是账号没有单独设置时按套餐档次的并发上限（设置 → 账号调度）。
+	ConcurrencyDefaults pool.TierConcurrency `json:"concurrency_defaults"`
 }
 
 func (s *Service) adminOverview(w http.ResponseWriter, r *http.Request) {
@@ -279,7 +280,7 @@ func classifyAccount(a *store.Account, snap accountSnapshot, requireProxy bool) 
 func (s *Service) poolStatus(accounts []*store.Account, inflight map[int64]int) poolView {
 	policy := s.relay.Policy()
 	snap := accountSnapshot{cooldowns: s.relay.Cooldowns(), paused: s.relay.Paused(), warmup: s.relay.WarmupStatus()}
-	v := poolView{Total: len(accounts), DefaultConcurrency: policy.Concurrency}
+	v := poolView{Total: len(accounts), ConcurrencyDefaults: policy.Concurrency}
 	for _, n := range inflight {
 		v.InFlight += n
 	}

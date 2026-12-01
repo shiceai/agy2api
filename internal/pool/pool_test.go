@@ -86,3 +86,45 @@ func (f *fixture) selectIDs(model string, n int) map[int64]int {
 func (f *fixture) cooldown(id int64, model string, d time.Duration) {
 	f.pool.Cooldown(context.Background(), id, time.Now().Add(d), "rate_limit", model)
 }
+
+// 并发上限按账号的套餐档次取默认值：免费账号（Starter，含降档的）按 Free，Ultra 按 Ultra，Pro 和还没检查过订阅的按 Pro；
+// 账号单独设了上限时用它。
+func TestLimitByTier(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	subs := map[string]antigravity.Subscription{
+		"free":  {PaidTier: "Antigravity Starter Quota", PaidTierID: "free-tier"},
+		"down":  {PaidTier: "Antigravity Starter Quota", PaidTierID: "free-tier", DowngradedFrom: "Google AI Pro"},
+		"pro":   {PaidTier: "Google AI Pro", PaidTierID: "g1-pro-tier"},
+		"ultra": {PaidTier: "Google AI Ultra", PaidTierID: "g1-ultra-tier"},
+	}
+	ids := map[string]int64{}
+	for name, s := range subs {
+		ids[name] = f.addAccount(name+"@example.com", "p-"+name, store.StatusEnabled, "m")
+		if err := f.store.SetAccountSubscription(ctx, ids[name], antigravity.MarshalSubscription(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids["unknown"] = f.addAccount("unknown@example.com", "p-unknown", store.StatusEnabled, "m")
+	f.pool.SetDefaultConcurrency(TierConcurrency{Free: 2, Pro: 6, Ultra: 12})
+	f.reload()
+	limits := map[int64]int{}
+	for _, a := range f.pool.Accounts() {
+		limits[a.ID] = f.pool.Limit(a)
+	}
+	for name, want := range map[string]int{"free": 2, "down": 2, "pro": 6, "ultra": 12, "unknown": 6} {
+		if got := limits[ids[name]]; got != want {
+			t.Errorf("%s 账号的上限应为 %d，实际 %d", name, want, got)
+		}
+	}
+
+	if err := f.store.SetAccountMaxConcurrency(ctx, ids["free"], 9); err != nil {
+		t.Fatal(err)
+	}
+	f.reload()
+	for _, a := range f.pool.Accounts() {
+		if a.ID == ids["free"] && f.pool.Limit(a) != 9 {
+			t.Fatalf("单独设置的上限应优先：%d", f.pool.Limit(a))
+		}
+	}
+}

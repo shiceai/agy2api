@@ -16,9 +16,15 @@ import (
 
 // schedulingView 是调度与容错设置的读写形态，时长都以秒为单位，LowQuota 是百分比。
 type schedulingView struct {
-	TokenRefreshEarly      bool `json:"token_refresh_early"`
-	TokenRefreshMinLead    int  `json:"token_refresh_min_lead"`
-	TokenRefreshMaxLead    int  `json:"token_refresh_max_lead"`
+	TokenRefreshEarly   bool `json:"token_refresh_early"`
+	TokenRefreshMinLead int  `json:"token_refresh_min_lead"`
+	TokenRefreshMaxLead int  `json:"token_refresh_max_lead"`
+	// ConcurrencyFree、ConcurrencyPro、ConcurrencyUltra 是按套餐档次的默认并发上限（见 pool.TierConcurrency）。
+	// Concurrency 是升级前统一的上限：读到只有它的设置时三档都用它（见 UnmarshalJSON），保存时写成 Pro 档，
+	// 撤销在线升级后的旧版本照样能读。
+	ConcurrencyFree        int  `json:"concurrency_free"`
+	ConcurrencyPro         int  `json:"concurrency_pro"`
+	ConcurrencyUltra       int  `json:"concurrency_ultra"`
 	Concurrency            int  `json:"concurrency"`
 	SlotWait               int  `json:"slot_wait"`
 	MaxAttempts            int  `json:"max_attempts"`
@@ -64,7 +70,10 @@ func schedulingFromPolicy(p relay.Policy) schedulingView {
 		TokenRefreshEarly:      p.TokenRefresh.Early,
 		TokenRefreshMinLead:    secs(p.TokenRefresh.MinLead),
 		TokenRefreshMaxLead:    secs(p.TokenRefresh.MaxLead),
-		Concurrency:            p.Concurrency,
+		ConcurrencyFree:        p.Concurrency.Free,
+		ConcurrencyPro:         p.Concurrency.Pro,
+		ConcurrencyUltra:       p.Concurrency.Ultra,
+		Concurrency:            p.Concurrency.Pro,
 		SlotWait:               secs(p.SlotWait),
 		MaxAttempts:            p.MaxAttempts,
 		CooldownWait:           secs(p.CooldownWait),
@@ -94,7 +103,7 @@ func (v schedulingView) policy() relay.Policy {
 			MinLead: dur(v.TokenRefreshMinLead),
 			MaxLead: dur(v.TokenRefreshMaxLead),
 		},
-		Concurrency:   v.Concurrency,
+		Concurrency:   pool.TierConcurrency{Free: v.ConcurrencyFree, Pro: v.ConcurrencyPro, Ultra: v.ConcurrencyUltra},
 		SlotWait:      dur(v.SlotWait),
 		MaxAttempts:   v.MaxAttempts,
 		CooldownWait:  dur(v.CooldownWait),
@@ -123,8 +132,12 @@ func (v schedulingView) policy() relay.Policy {
 func (v *schedulingView) UnmarshalJSON(b []byte) error {
 	type plain schedulingView
 	var given struct {
-		Sticky     *bool   `json:"sticky"`
-		StickyMode *string `json:"sticky_mode"`
+		Sticky           *bool   `json:"sticky"`
+		StickyMode       *string `json:"sticky_mode"`
+		Concurrency      *int    `json:"concurrency"`
+		ConcurrencyFree  *int    `json:"concurrency_free"`
+		ConcurrencyPro   *int    `json:"concurrency_pro"`
+		ConcurrencyUltra *int    `json:"concurrency_ultra"`
 	}
 	if err := json.Unmarshal(b, (*plain)(v)); err != nil {
 		return err
@@ -140,6 +153,11 @@ func (v *schedulingView) UnmarshalJSON(b []byte) error {
 	case given.Sticky != nil:
 		v.StickyMode = relay.StickyOff
 	}
+	// 只给了统一的并发上限（升级前存的设置，或只改这一项的旧客户端）：三档都用它，升级不改变行为。
+	if given.Concurrency != nil && given.ConcurrencyFree == nil && given.ConcurrencyPro == nil && given.ConcurrencyUltra == nil {
+		v.ConcurrencyFree, v.ConcurrencyPro, v.ConcurrencyUltra = *given.Concurrency, *given.Concurrency, *given.Concurrency
+	}
+	v.Concurrency = v.ConcurrencyPro
 	return nil
 }
 
@@ -154,7 +172,9 @@ func (v schedulingView) validate() error {
 	}{
 		{"token_refresh_min_lead", v.TokenRefreshMinLead, 60, 1800},
 		{"token_refresh_max_lead", v.TokenRefreshMaxLead, v.TokenRefreshMinLead, 3000},
-		{"concurrency", v.Concurrency, 1, 64},
+		{"concurrency_free", v.ConcurrencyFree, 1, 64},
+		{"concurrency_pro", v.ConcurrencyPro, 1, 64},
+		{"concurrency_ultra", v.ConcurrencyUltra, 1, 64},
 		{"slot_wait", v.SlotWait, 0, 120},
 		{"max_attempts", v.MaxAttempts, 1, 10},
 		{"cooldown_wait", v.CooldownWait, 0, 120},

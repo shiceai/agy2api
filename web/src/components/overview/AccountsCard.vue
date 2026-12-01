@@ -88,9 +88,15 @@ const planOf = (a: AccountUsage) => (a.downgraded ? '已降档' : planShort(a.pl
           </div>
         </div>
         <dl class="grid grid-cols-3 gap-2.5">
-          <div class="rounded-xl bg-muted/50 px-3 py-2.5" title="账号没有单独设置时的并发上限（设置 → 账号调度）">
+          <div
+            class="rounded-xl bg-muted/50 px-3 py-2.5"
+            :title="`账号没有单独设置时按套餐的并发上限：Free ${pool.concurrency_defaults.free}、Pro ${pool.concurrency_defaults.pro}、Ultra ${pool.concurrency_defaults.ultra}（设置 → 账号调度）`"
+          >
             <dt class="text-xs text-muted-foreground">默认并发</dt>
-            <dd class="mt-0.5 text-lg font-semibold tabular-nums">{{ fmtNum(pool.default_concurrency) }}</dd>
+            <dd class="mt-0.5 text-lg font-semibold tabular-nums">
+              {{ pool.concurrency_defaults.free }}<span class="text-muted-foreground"> / </span>{{ pool.concurrency_defaults.pro
+              }}<span class="text-muted-foreground"> / </span>{{ pool.concurrency_defaults.ultra }}
+            </dd>
           </div>
           <div class="rounded-xl bg-muted/50 px-3 py-2.5" title="能接请求的账号的并发上限之和（预热中的按压低后的算）">
             <dt class="text-xs text-muted-foreground">上限合计</dt>

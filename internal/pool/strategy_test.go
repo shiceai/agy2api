@@ -69,7 +69,7 @@ func TestSmartStrategy(t *testing.T) {
 	if got := g.selectIDs("gemini-3-flash", 2); got[d] != 2 {
 		t.Fatalf("额度差更大时仍选 d：%v", got)
 	}
-	g.pool.SetDefaultConcurrency(2)
+	g.pool.SetDefaultConcurrency(UniformConcurrency(2))
 	held, err := g.pool.Select(nil, "gemini-3-flash", "medium", map[int64]bool{c: true}, 0)
 	if err != nil || held.Account.ID != d {
 		t.Fatalf("应占住 d：%v %v", held, err)
@@ -96,7 +96,7 @@ func TestResetFirstStrategy(t *testing.T) {
 		t.Fatalf("应一直选最早重置的 b：%v", got)
 	}
 	// b 并发满了：选下一个重置的 a，而不是没用过的 c。
-	f.pool.SetDefaultConcurrency(1)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(1))
 	held, err := f.pool.Select(nil, "gemini-3-flash", "medium", nil, 0)
 	if err != nil || held.Account.ID != b {
 		t.Fatalf("应先选 b：%v %v", held, err)
@@ -108,7 +108,7 @@ func TestResetFirstStrategy(t *testing.T) {
 
 	// a、b 在同一分钟内重置：选负载低的。
 	f.setReset(a, "gemini-3-flash", 0.5, now.Add(time.Hour+20*time.Second))
-	f.pool.SetDefaultConcurrency(4)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(4))
 	held, err = f.pool.Select(nil, "gemini-3-flash", "medium", map[int64]bool{a: true, c: true}, 0)
 	if err != nil || held.Account.ID != b {
 		t.Fatalf("应占住 b：%v %v", held, err)

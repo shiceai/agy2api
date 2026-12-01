@@ -13,8 +13,10 @@ import {
   type AccountList,
   type AccountState,
   type Proxy,
+  type TierConcurrency,
   type WarmupState,
 } from '@/api/client'
+import { tierDefault } from '@/lib/plan'
 import { fmtAgo } from '@/lib/utils'
 import { allTags, fetchGroups, hasTag } from '@/lib/groups'
 import { modelCount, modelOptions, resolvable } from '@/lib/models'
@@ -88,15 +90,16 @@ const live = useLive()
 function inFlightOf(a: Account): number {
   return live.loaded.value ? (live.inFlight.value[String(a.id)] ?? 0) : (a.in_flight ?? 0)
 }
-// 全局默认并发上限（设置页 → 账号调度），账号没单独设置时用它。
-const defaultConcurrency = ref(0)
+// 按套餐档次的默认并发上限（设置页 → 账号调度），账号没单独设置时按它的档次取（defaultFor）。
+const concurrencyDefaults = ref<TierConcurrency>({ free: 0, pro: 0, ultra: 0 })
+const defaultFor = (a: Account) => tierDefault(concurrencyDefaults.value, a.subscription?.tier)
 // 账号此刻的新号预热情况：/live 取到后以它为准（不在表里就是没在预热），还没取到时用列表里带的快照。
 function warmupOf(a: Account): WarmupState | undefined {
   return live.loaded.value ? live.warmup.value[String(a.id)] : a.warmup
 }
 // 账号此刻生效的并发上限：预热中是压低后的上限。
 function limitOf(a: Account): number {
-  return warmupOf(a)?.limit ?? (a.max_concurrency || defaultConcurrency.value)
+  return warmupOf(a)?.limit ?? (a.max_concurrency || defaultFor(a))
 }
 // 避让阈值（百分比，设置页 → 账号调度 → 额度），额度弹窗里标出低于它的窗口。
 const lowQuota = ref(0)
@@ -243,7 +246,7 @@ async function load() {
   try {
     const res = await api.get<AccountList>('/api/admin/accounts')
     accounts.value = res.accounts ?? []
-    defaultConcurrency.value = res.default_concurrency
+    concurrencyDefaults.value = res.concurrency_defaults
     lowQuota.value = res.low_quota ?? 0
     quotaRefresh.value = res.quota_refresh ?? 0
     weeklyQuota.value = !!res.weekly_quota
@@ -496,12 +499,13 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                 :account="a"
                 :in-flight="inFlightOf(a)"
                 :limit="limitOf(a)"
-                :default-concurrency="defaultConcurrency"
+                :default-concurrency="defaultFor(a)"
+                :tier="a.subscription?.tier"
                 :warmup="warmupOf(a)"
                 @changed="load"
               >
                 <span :class="inFlightOf(a) ? 'text-foreground' : undefined">{{ inFlightOf(a) }}</span>
-                &nbsp;/&nbsp;{{ warmupOf(a) ? limitOf(a) : a.max_concurrency || `${defaultConcurrency}（默认）` }}
+                &nbsp;/&nbsp;{{ warmupOf(a) ? limitOf(a) : a.max_concurrency || `${defaultFor(a)}（默认）` }}
               </AccountConcurrencyPicker>
             </span>
             <span>{{ a.synced_at ? `同步于 ${fmtAgo(a.synced_at)}` : '未同步' }}</span>
@@ -600,7 +604,8 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                   :account="a"
                   :in-flight="inFlightOf(a)"
                   :limit="limitOf(a)"
-                  :default-concurrency="defaultConcurrency"
+                  :default-concurrency="defaultFor(a)"
+                  :tier="a.subscription?.tier"
                   :warmup="warmupOf(a)"
                   @changed="load"
                 />
@@ -702,7 +707,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
       :low-quota="lowQuota"
       :quota-refresh="quotaRefresh"
       :weekly-quota="weeklyQuota"
-      :default-concurrency="defaultConcurrency"
+      :default-concurrency="detail ? defaultFor(detail) : 0"
       :in-flight="detail ? inFlightOf(detail) : 0"
       :warmup="detail ? warmupOf(detail) : undefined"
       :syncing="!!detail && busy === detail.id"

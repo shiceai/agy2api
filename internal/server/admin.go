@@ -191,8 +191,9 @@ func (s *Service) adminListAccounts(w http.ResponseWriter, r *http.Request) {
 		views = append(views, s.toAccountViewWith(a, snap))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"accounts":            views,
-		"default_concurrency": s.relay.Policy().Concurrency,
+		"accounts": views,
+		// concurrency_defaults 是按套餐档次的默认并发上限（free、pro、ultra），账号没单独设置时按它的档次取，认不出档次按 pro。
+		"concurrency_defaults": s.relay.Policy().Concurrency,
 		// low_quota 是避让阈值（百分比），剩余额度低于它的模型在管理端标出。
 		"low_quota": schedulingFromPolicy(s.relay.Policy()).LowQuota,
 		// quota_refresh 是后台刷新额度的间隔（秒，0 为不刷新），管理端据此提示额度可能已过期；

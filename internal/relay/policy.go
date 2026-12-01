@@ -12,8 +12,8 @@ import (
 type Policy struct {
 	// TokenRefresh 决定 access token 提前多久刷新。
 	TokenRefresh antigravity.RefreshPolicy
-	// Concurrency 是每个账号默认的并发上限，账号可单独设置。
-	Concurrency int
+	// Concurrency 是每个账号按套餐档次的默认并发上限，账号可单独设置。
+	Concurrency pool.TierConcurrency
 	// SlotWait 是支持该模型的账号并发都满时，等名额的最长时间。
 	SlotWait time.Duration
 	// MaxAttempts 是单次请求最多尝试的账号数。
@@ -100,7 +100,7 @@ func (r *Relay) SetPolicy(p Policy) {
 func (r *Relay) ConcurrencyLimit(accountID int64) int {
 	for _, a := range r.pool.Accounts() {
 		if a.ID == accountID {
-			return r.pool.Limit(a.Account)
+			return r.pool.Limit(a)
 		}
 	}
 	return 0

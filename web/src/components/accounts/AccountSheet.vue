@@ -6,6 +6,7 @@ import AccountGroupPicker from './AccountGroupPicker.vue'
 import AccountTagsPicker from './AccountTagsPicker.vue'
 import { cn, fmtAgo, fmtDuration, fmtNum, fmtShortTime, fmtSpan, fmtTime } from '@/lib/utils'
 import { quotaStale } from '@/lib/quota'
+import { tierLabel } from '@/lib/plan'
 import { fmtCost } from '@/lib/cost'
 import { resultLabel } from '@/lib/usage'
 import { Button } from '@/components/ui/button'
@@ -32,6 +33,7 @@ const props = defineProps<{
   lowQuota: number
   quotaRefresh: number
   weeklyQuota: boolean
+  // defaultConcurrency 是账号套餐档次的默认并发上限（账号没单独设置时用它）。
   defaultConcurrency: number
   inFlight: number
   // warmup 是新号预热的情况（预热中并发上限被压低），没在预热时为空。
@@ -97,7 +99,9 @@ function fmtRate(success: number, attempts: number): string {
 }
 const hubVersion = (ua: string) => /antigravity\/hub\/(\S+)/.exec(ua ?? '')?.[1] ?? (ua || '—')
 const concurrencyText = computed(() =>
-  shown.value?.max_concurrency ? String(shown.value.max_concurrency) : `${props.defaultConcurrency}（跟随全局）`,
+  shown.value?.max_concurrency
+    ? String(shown.value.max_concurrency)
+    : `${props.defaultConcurrency}（跟随 ${tierLabel(shown.value?.subscription?.tier)} 默认）`,
 )
 
 // 每周额度开关就地修改：跟随全局（设置 → 账号调度 → 额度）、开、关。开启后服务端立即拉一次。
@@ -284,6 +288,7 @@ async function saveWeekly() {
                     :in-flight="inFlight"
                     :limit="warmup?.limit ?? (shown.max_concurrency || defaultConcurrency)"
                     :default-concurrency="defaultConcurrency"
+                    :tier="shown.subscription?.tier"
                     :warmup="warmup"
                     class="-ml-1.5"
                     @changed="emit('changed')"

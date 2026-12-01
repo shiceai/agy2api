@@ -235,7 +235,7 @@ export interface Account {
   // state 是账号此刻在号池里的状态：ok 正常（含预热中）、cooling 有模型在冷却、paused 暂停（代理问题）、pending 待处理
   // （停用或未同步），和概览的号池状态一致，账号页按它筛选。
   state: AccountState
-  // 单独设置的并发上限，0 表示跟随全局默认值（列表接口的 default_concurrency）。
+  // 单独设置的并发上限，0 表示按套餐档次的默认值（列表接口的 concurrency_defaults）。
   max_concurrency: number
   // 取视图时该账号进行中的生成请求数（实时并发占用）；要实时刷新用 /api/admin/live（见 lib/live）。
   in_flight: number
@@ -295,9 +295,15 @@ export interface Cooldown {
   until: number
   reason: string
 }
+// TierConcurrency 是按套餐档次的默认并发上限：账号没单独设置时按它的档次取，认不出档次的按 pro。
+export interface TierConcurrency {
+  free: number
+  pro: number
+  ultra: number
+}
 export interface AccountList {
   accounts: Account[]
-  default_concurrency: number
+  concurrency_defaults: TierConcurrency
   // 避让阈值（百分比）：剩余额度低于它的模型选号时先避开。
   low_quota: number
   // 后台刷新额度的间隔（秒，0 为不刷新），用来提示额度可能已过期；weekly_quota 是每周额度的全局开关。
@@ -585,7 +591,7 @@ export interface PoolStatus {
   unsynced: number
   slots: number
   in_flight: number
-  default_concurrency: number // 账号没有单独设置时的并发上限
+  concurrency_defaults: TierConcurrency // 账号没有单独设置时按套餐档次的并发上限
 }
 // Overview 是概览：today 从请求里的 since（管理端传本地今天零点）起到现在，yesterday 是昨天同一时段（算较昨日），
 // totals 是全部用量（含已按保留期清理掉的，since 是统计起点）；hourly 是从起点起的 24 个小时，health 是 96 格。
@@ -646,6 +652,10 @@ export interface Scheduling {
   token_refresh_early: boolean
   token_refresh_min_lead: number
   token_refresh_max_lead: number
+  // 按套餐档次的默认并发上限；concurrency 是升级前统一的上限，服务端按 Pro 档写，留给撤销升级后的旧版本。
+  concurrency_free: number
+  concurrency_pro: number
+  concurrency_ultra: number
   concurrency: number
   slot_wait: number
   max_attempts: number

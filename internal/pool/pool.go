@@ -46,8 +46,32 @@ func (e *UnavailableError) Error() string {
 // Is 让 errors.Is(err, ErrNoAccount) 成立。
 func (e *UnavailableError) Is(target error) bool { return target == ErrNoAccount }
 
-// DefaultConcurrency 是每个账号默认的并发上限，可由 SetDefaultConcurrency 修改。
-const DefaultConcurrency = 15
+// TierConcurrency 是按套餐档次的默认并发上限：账号没单独设置时按它的档次取（见 Account.tier），认不出档次的
+// （还没检查过订阅等）按 Pro。
+type TierConcurrency struct {
+	Free  int `json:"free"`
+	Pro   int `json:"pro"`
+	Ultra int `json:"ultra"`
+}
+
+// For 返回某档次（antigravity.Tier*）的默认上限，认不出的按 Pro。
+func (c TierConcurrency) For(tier string) int {
+	switch tier {
+	case antigravity.TierFree:
+		return c.Free
+	case antigravity.TierUltra:
+		return c.Ultra
+	}
+	return c.Pro
+}
+
+// UniformConcurrency 返回三档相同的默认上限：升级前的设置只有一个统一的上限，读到时三档都用它。
+func UniformConcurrency(n int) TierConcurrency {
+	return TierConcurrency{Free: n, Pro: n, Ultra: n}
+}
+
+// DefaultConcurrency 是新安装时按档次的默认并发上限，可由 SetDefaultConcurrency 修改。
+var DefaultConcurrency = TierConcurrency{Free: 5, Pro: 10, Ultra: 20}
 
 // strikeReset：距离上一次瞬时限流超过这么久，连续次数从头算。
 const strikeReset = 10 * time.Minute
@@ -66,6 +90,8 @@ type Account struct {
 	// weekly 是各模型所在组的每周额度（开了每周额度的账号拉到的分组额度，见 antigravity.WeeklyLimits）。
 	// 账号的每周额度开关是否生效由号池判断（见 Pool.WeeklyOn），关掉后库里留着的旧数据不起作用。
 	weekly map[string]antigravity.WeeklyLimit
+	// tier 是套餐档次（antigravity.Subscription.Tier），没单独设并发上限时按它取默认值；加载时算好，选号时不解析订阅。
+	tier string
 }
 
 // NewAccount 用库里的账号构造号池账号（解析模型目录）。号池只放启用的账号；检测停用的账号时直接用它构造。
@@ -81,7 +107,8 @@ func NewAccount(a *store.Account) *Account {
 		}
 	}
 	weekly := antigravity.WeeklyLimits(antigravity.UnmarshalQuotaSummary(a.QuotaSummaryJSON), usable)
-	return &Account{Account: a, models: models, known: len(catalog) > 0, weekly: weekly}
+	tier := antigravity.UnmarshalSubscription(a.SubscriptionJSON).Tier()
+	return &Account{Account: a, models: models, known: len(catalog) > 0, weekly: weekly, tier: tier}
 }
 
 // weeklyLimit 返回某模型所在组的每周额度；没有数据，或已过重置时间（还没拉到新数据，按已恢复算）时 ok 为 false。
@@ -214,7 +241,7 @@ type Pool struct {
 	accounts atomic.Pointer[[]*Account] // 按 ID 升序
 
 	cursor       atomic.Uint64
-	defaultLimit atomic.Int64
+	defaultLimit atomic.Pointer[TierConcurrency]
 	// lowQuota 是避让阈值（math.Float64bits 存的比例）：剩余额度低于它的账号先不选，0 表示不避让。
 	lowQuota atomic.Uint64
 	// requireProxy 为 true 时没绑定代理的账号不参与调度。
@@ -255,7 +282,8 @@ func New(st *store.Store, enc store.Encryptor) *Pool {
 		success:   map[int64]int{},
 		nextFree:  map[int64]time.Time{},
 	}
-	p.defaultLimit.Store(DefaultConcurrency)
+	defaults := DefaultConcurrency
+	p.defaultLimit.Store(&defaults)
 	return p
 }
 
@@ -306,10 +334,10 @@ type candidate struct {
 	model   string
 }
 
-// SetDefaultConcurrency 设置账号没有单独设置时的并发上限，立即生效。
-func (p *Pool) SetDefaultConcurrency(n int) {
-	if n > 0 {
-		p.defaultLimit.Store(int64(n))
+// SetDefaultConcurrency 设置账号没有单独设置时按档次的并发上限，立即生效。有一档不是正数时不改。
+func (p *Pool) SetDefaultConcurrency(c TierConcurrency) {
+	if c.Free > 0 && c.Pro > 0 && c.Ultra > 0 {
+		p.defaultLimit.Store(&c)
 	}
 }
 
@@ -352,12 +380,12 @@ func (p *Pool) QuotaLeft(a *Account, model string, now time.Time) (float64, bool
 	return rem, ok
 }
 
-// Limit 返回账号的并发上限：单独设置的优先，否则用默认值。
-func (p *Pool) Limit(a *store.Account) int {
+// Limit 返回账号的并发上限：单独设置的优先，否则按账号的套餐档次取默认值。
+func (p *Pool) Limit(a *Account) int {
 	if a.MaxConcurrency > 0 {
 		return a.MaxConcurrency
 	}
-	return int(p.defaultLimit.Load())
+	return p.defaultLimit.Load().For(a.tier)
 }
 
 // Accounts 返回当前快照里的启用账号，按 ID 升序，只读。
@@ -515,7 +543,7 @@ func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool,
 			note(c.account.ID, AffinityCooldown)
 			continue
 		}
-		limit := p.Limit(c.account.Account)
+		limit := p.Limit(c.account)
 		if wc := p.warmupCfg(); wc != nil {
 			// 请求节奏：距上次发起不足最小间隔，暂不可用，等到 nextFree。
 			if nf, ok := p.nextFree[c.account.ID]; ok && now.Before(nf) {
@@ -581,7 +609,7 @@ func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool,
 		c = p.chooseLocked(candidates, now)
 	}
 	p.inflight[c.account.ID]++
-	limit := p.Limit(c.account.Account)
+	limit := p.Limit(c.account)
 	if wc := p.warmupCfg(); wc != nil {
 		prog := p.warmProgressLocked(wc, c.account, now)
 		limit = warmLimit(wc, limit, prog)

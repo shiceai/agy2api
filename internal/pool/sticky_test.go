@@ -14,7 +14,7 @@ func TestAcquireWaitsForPreferred(t *testing.T) {
 	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-3-flash")
 	b := f.addAccount("b@example.com", "p-b", "enabled", "gemini-3-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(1)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(1))
 	held, err := f.pool.Select(nil, "gemini-3-flash", "medium", map[int64]bool{b: true}, 0) // 占住 a 的名额
 	if err != nil || held.Account.ID != a {
 		t.Fatalf("应占住 a：%v %v", held, err)

@@ -11,7 +11,7 @@ func TestWarmupConcurrencyRamp(t *testing.T) {
 	f := newFixture(t)
 	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(5)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 1, Successes: 4, Age: time.Hour})
 
 	// 新号（号龄≈0、成功 0）：并发上限压到 1。
@@ -51,7 +51,7 @@ func TestWarmupPacing(t *testing.T) {
 	f := newFixture(t)
 	f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(5)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
 	// 两个进度维度都关 → 进度满 → 间隔恒为 MinInterval，隔离节奏逻辑。
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 5, InitialInterval: 500 * time.Millisecond, MinInterval: 500 * time.Millisecond})
 
@@ -75,7 +75,7 @@ func TestAcquireWakesWhenPacingAllows(t *testing.T) {
 	f := newFixture(t)
 	f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(5)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 5, InitialInterval: 300 * time.Millisecond, MinInterval: 300 * time.Millisecond})
 
 	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
@@ -100,7 +100,7 @@ func TestStrictWaitsForPacedPrefer(t *testing.T) {
 	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	b := f.addAccount("b@example.com", "p-b", "enabled", "gemini-2.5-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(5)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 5, InitialInterval: 300 * time.Millisecond, MinInterval: 300 * time.Millisecond})
 
 	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, a)
@@ -133,7 +133,7 @@ func TestLeaseLimitReflectsWarmup(t *testing.T) {
 	f := newFixture(t)
 	f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(5)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
 	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 1, Successes: 4, Age: time.Hour})
 
 	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
@@ -151,7 +151,7 @@ func TestWarmupStatus(t *testing.T) {
 	f := newFixture(t)
 	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(5)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
 	cfg := WarmupConfig{Enabled: true, InitialConcurrency: 1, Successes: 4, Age: time.Hour,
 		InitialInterval: 1500 * time.Millisecond}
 	f.pool.SetWarmup(cfg)
@@ -190,7 +190,7 @@ func TestWarmupDisabled(t *testing.T) {
 	f := newFixture(t)
 	f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	f.reload()
-	f.pool.SetDefaultConcurrency(3)
+	f.pool.SetDefaultConcurrency(UniformConcurrency(3))
 	f.pool.SetWarmup(WarmupConfig{Enabled: false, InitialConcurrency: 1, Successes: 10, Age: time.Hour})
 
 	var held []*Lease

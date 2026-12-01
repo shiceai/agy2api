@@ -42,7 +42,7 @@ APIs (Claude Code, Codex, the OpenAI SDK and others connect directly), and comes
 - **Pool scheduling**: round-robin, scored (smart) or reset-first account selection, cooldowns per account and model,
   automatic failover, avoids accounts with low quota, keeps a conversation on the same account (recognizes Claude Code
   and Codex sessions and `X-Session-Id`; a short detour to another account keeps the binding), per-account
-  concurrency limits
+  concurrency limits (separate defaults for Free, Pro and Ultra plans)
 - **Account management**: add accounts with Google sign-in or bulk import, automatic token refresh, automatic disabling
   of revoked accounts, per-account testing; per-model quota display and the models each account can use, with
   optional weekly quota; filter by group, tag or model for batch actions
