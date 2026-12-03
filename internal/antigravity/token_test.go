@@ -3,6 +3,7 @@ package antigravity
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -106,6 +107,41 @@ func TestAccessTokenMergesConcurrentRefresh(t *testing.T) {
 	}
 	if ts2.calls.Load() != 1 || errs.Load() != 5 {
 		t.Fatalf("失败也应合并：刷新 %d 次，拿到 invalid_grant 的请求 %d 个", ts2.calls.Load(), errs.Load())
+	}
+}
+
+// 连不上代理导致的刷新失败只短暂退避：紧接着的请求共享失败、不再连代理，稍后就能再刷新（代理多半是偶发故障）。
+func TestAccessTokenProxyFailureBackoff(t *testing.T) {
+	m, ts := newTokenEnv(t, 0)
+	// 一接上就断开的 SOCKS 代理：客户端报 socks connect 失败。
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	var dials atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			c.Close()
+		}
+	}()
+	ctx := context.Background()
+	cred := Credential{RefreshToken: "rt", Proxy: "socks5://" + l.Addr().String()}
+	if _, err := m.AccessToken(ctx, 1, cred); !IsProxyError(err) {
+		t.Fatalf("应报代理故障：%v", err)
+	}
+	if _, err := m.AccessToken(ctx, 1, cred); !IsProxyError(err) || dials.Load() != 1 {
+		t.Fatalf("退避期内应直接返回上次的错误：%v，连代理 %d 次", err, dials.Load())
+	}
+	time.Sleep(proxyFailureBackoff + 100*time.Millisecond)
+	cred.Proxy = "" // 代理恢复（这里改成直连）
+	if tok, err := m.AccessToken(ctx, 1, cred); err != nil || tok != "at-1" || ts.calls.Load() != 1 {
+		t.Fatalf("退避过后应能再刷新：%q %v，令牌端点 %d 次", tok, err, ts.calls.Load())
 	}
 }
 

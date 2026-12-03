@@ -18,7 +18,18 @@ const (
 	refreshTimeout = 30 * time.Second
 	// refreshFailureBackoff 内不重复刷新失败过的账号，直接返回上次的错误，避免并发请求反复打令牌端点。
 	refreshFailureBackoff = 5 * time.Second
+	// proxyFailureBackoff 是连不上代理导致刷新失败时的退避：请求没到令牌端点，只让同时在等这次刷新的请求共享失败，
+	// 不挡住稍后的重试（代理多半是偶发故障）。
+	proxyFailureBackoff = 500 * time.Millisecond
 )
+
+// failureBackoff 返回刷新失败后多久内不再刷新、直接返回这个错误。
+func failureBackoff(err error) time.Duration {
+	if IsProxyError(err) {
+		return proxyFailureBackoff
+	}
+	return refreshFailureBackoff
+}
 
 func (c Credential) needsRefresh() bool {
 	if c.AccessToken == "" {
@@ -139,7 +150,7 @@ func (m *TokenManager) AccessToken(ctx context.Context, accountID int64, base Cr
 			}
 		}
 		// 刚刷新失败过：短时间内不重试。
-		if e.failErr != nil && now.Sub(e.failAt) < refreshFailureBackoff {
+		if e.failErr != nil && now.Sub(e.failAt) < failureBackoff(e.failErr) {
 			tok, usable, err := e.accessToken, e.usable(now), e.failErr
 			e.mu.Unlock()
 			if usable {

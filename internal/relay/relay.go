@@ -490,7 +490,7 @@ func (resp *Response) Close() error {
 //
 // 401 刷新令牌后同号重试一次；其余非 2xx 按 decide 分类：限流、5xx、仍 401 冷却或直接换号重试，
 // 最多 Policy.MaxAttempts 个账号；403 和请求本身的错误（4xx）不换号，改写后返回。
-// 取令牌失败、连接失败也换号；refresh token 失效（invalid_grant）的账号会被停用。
+// 取令牌失败、连接失败也换号，连不上代理时这个账号还能再选中一次（见 proxyRetryDelay）；refresh token 失效（invalid_grant）的账号会被停用。
 // 流式先读到第一帧才返回（见 firstFrame），第一帧之前的错误也按上面的规则换号。
 // 请求的模型按各账号目录解析（家族名按档位选），没有账号能解析时先刷新目录，仍不行返回 404。
 func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
@@ -553,6 +553,8 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 	var lastErr antigravity.UpstreamError
 	// notFound 记这次请求是否已经遇到过上游 404：只换号再试一次，再 404 就照原样返回（模型多半真的没了）。
 	notFound := false
+	// proxyFailed 记这次请求里连不上过代理的账号：第一次不暂停、仍可选中，再连不上才暂停（见 proxyRetryDelay）。
+	proxyFailed := map[int64]bool{}
 	fail := func(err *Error) (*Response, error) {
 		if lastUpstream != nil {
 			r.recordFailure(ctx, req, tr, lastUpstream, lastErr)
@@ -634,11 +636,21 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 				r.recordNoResponse(ctx, req, tr, tooLarge)
 				return nil, tooLarge
 			}
-			kind := r.transportFailure(ctx, lease.Account.ID, err)
-			r.pool.NoteFailure(lease.Account.ID)
+			id := lease.Account.ID
+			r.pool.NoteFailure(id)
+			last = &failure{err: err}
+			if antigravity.IsProxyError(err) && !proxyFailed[id] {
+				// 代理偶发连不上：请求没到上游，不暂停账号，稍等再选一次，这个账号仍可选中。
+				proxyFailed[id] = true
+				delete(tried, id)
+				delayNext = proxyRetryDelay
+				log.WarnContext(ctx, "账号的代理连不上，稍后重试", "delay", proxyRetryDelay, "err", err)
+				tr.add(try, lease, attemptStart, 0, KindProxy, err.Error(), 0)
+				continue
+			}
+			kind := r.transportFailure(ctx, id, err)
 			log.WarnContext(ctx, "上游调用失败，换号重试", "kind", kind, "err", err)
 			tr.add(try, lease, attemptStart, 0, kind, err.Error(), 0)
-			last = &failure{err: err}
 			continue
 		}
 		c := &call{try: try, started: attemptStart, lease: lease, up: up, acquireDur: acquireDur, tokenDur: tokenDur, payload: payload}
@@ -948,7 +960,7 @@ func (r *Relay) noteNoAccount(model string, groups []int64, err error, readyAt t
 }
 
 // transportFailure 处理没拿到上游响应的失败，返回尝试记录里的分类：代理连不上时暂停这个账号一会儿
-// （换号也许能走别的代理），记 KindProxy；其余记 KindTransport。
+// （换号也许能走别的代理），记 KindProxy；其余记 KindTransport。生成请求里账号第一次连不上代理不走这里（见 proxyRetryDelay）。
 func (r *Relay) transportFailure(ctx context.Context, accountID int64, err error) string {
 	if !antigravity.IsProxyError(err) {
 		return KindTransport

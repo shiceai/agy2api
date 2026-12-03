@@ -186,7 +186,7 @@ func TestAccountProxyBinding(t *testing.T) {
 	}
 }
 
-// 代理连不上：请求失败、不回落直连，账号暂停调度，尝试记录为代理故障。
+// 代理连不上：同一账号再试一次仍失败后暂停调度，回 503、不回落直连，尝试记录为代理故障。
 func TestProxyDownPausesAccount(t *testing.T) {
 	svc, st := newTestService(t)
 	srv := httptest.NewServer(svc.Router())
@@ -218,13 +218,13 @@ func TestProxyDownPausesAccount(t *testing.T) {
 	resp = doReq(t, srv, http.MethodPost, "/v1beta/models/gemini-3-pro-high:generateContent",
 		map[string]string{"x-goog-api-key": key.Secret}, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	readBody(resp)
-	if resp.StatusCode == http.StatusOK {
-		t.Fatal("request through dead proxy succeeded")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("request through dead proxy: %d, want 503", resp.StatusCode)
 	}
 	logs := waitUsage(t, st, 1)
 	var d store.UsageDetail
 	_ = json.Unmarshal(logs[0].Detail, &d)
-	if len(d.Attempts) == 0 || d.Attempts[0].Result != "proxy" || d.Error == nil || d.Error.Kind != "proxy" {
+	if len(d.Attempts) != 2 || d.Attempts[0].Result != "proxy" || d.Attempts[1].Result != "proxy" || d.Error == nil || d.Error.Kind != "proxy" {
 		t.Fatalf("usage detail: %+v", d)
 	}
 	if paused := svc.relay.Paused(); paused[id].IsZero() {
