@@ -59,6 +59,7 @@ func (s *Service) Router() http.Handler {
 		r.Post("/accounts/oauth/start", s.adminOAuthStart)
 		r.Post("/accounts/oauth/complete", s.adminOAuthComplete)
 		r.Post("/accounts/batch", s.adminBatchAccounts)
+		r.Post("/accounts/recheck-banned", s.adminRecheckBanned)
 		r.Post("/accounts/{id}/sync", s.adminSyncAccount)
 		r.Get("/accounts/{id}/stats", s.adminAccountStats)
 		r.Post("/accounts/{id}/test", s.adminTestAccount)

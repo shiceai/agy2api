@@ -362,6 +362,16 @@ export interface ProbeResult {
   cooldown_ms?: number
   disabled?: string
 }
+// RecheckResult 是检测一个封禁账号的结果：unbanned 已解封并启用，banned 仍被封禁，failed 没检测成（message 是原因）。
+export interface RecheckResult {
+  id: number
+  email: string
+  result: 'unbanned' | 'banned' | 'failed'
+  model?: string
+  status?: number
+  kind?: string
+  message?: string
+}
 // OAuthStart 是一次 Google 登录的授权链接，expires_at 是过期时间（Unix 毫秒）。
 export interface OAuthStart {
   session_id: string

@@ -921,12 +921,18 @@ func (r *Relay) relaxRejected(ctx context.Context, rejected []rejectedTry, tr *t
 }
 
 // disableAccount 自动停用账号并记下原因，刷新号池，发出告警事件；条款封禁时按设置暂停号池。不随请求取消。
-// link 是上游给的申诉地址（没有时为空）。
+// link 是上游给的申诉地址（没有时为空）。账号已经因同一原因停用（如检测被封禁的账号是否解封，结果仍是封禁）时
+// 什么都不做：不重复告警，也不再暂停号池。
 func (r *Relay) disableAccount(ctx context.Context, id int64, reason, link string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := r.store.SetAccountStatus(ctx, id, store.StatusDisabled, reason); err != nil {
+	changed, err := r.store.DisableAccount(ctx, id, reason)
+	if err != nil {
 		slog.ErrorContext(ctx, "自动停用账号失败", "account_id", id, "reason", reason, "err", err)
+		return
+	}
+	if !changed {
+		slog.InfoContext(ctx, "账号已因同一原因停用，不重复处理", "account_id", id, "reason", reason)
 		return
 	}
 	slog.WarnContext(ctx, "已自动停用账号", "account_id", id, "reason", reason)

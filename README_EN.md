@@ -44,7 +44,8 @@ APIs (Claude Code, Codex, the OpenAI SDK and others connect directly), and comes
   and Codex sessions and `X-Session-Id`; a short detour to another account keeps the binding), per-account
   concurrency limits (separate defaults for Free, Pro and Ultra plans)
 - **Account management**: add accounts with Google sign-in or bulk import (paste or upload credential files),
-  automatic token refresh, automatic disabling of revoked accounts, per-account testing; per-model quota display and
+  automatic token refresh, automatic disabling of revoked accounts, per-account testing, a one-click check of whether
+  banned accounts were reinstated after an appeal; per-model quota display and
   the models each account can use, with optional weekly quota; filter by group, tag or model for batch actions
 - **Lower the ban risk**: by default, requests carry the official client's base system prompt and declare a client version from a
   verified official build (kept current with official releases automatically, no gateway upgrade needed), so the upstream sees

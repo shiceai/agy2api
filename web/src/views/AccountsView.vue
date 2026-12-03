@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, Ellipsis, FileText, Stethoscope, FolderInput, Folders, Minus, Network, RefreshCw, Tag, Tags, Trash2, Plus, Power, PowerOff } from '@lucide/vue'
+import { Check, Ellipsis, FileText, Stethoscope, FolderInput, Folders, Minus, Network, RefreshCw, Tag, Tags, Trash2, Plus, Power, PowerOff, ShieldCheck } from '@lucide/vue'
 import { toast, type ExternalToast } from 'vue-sonner'
 import {
   api,
@@ -13,6 +13,7 @@ import {
   type AccountList,
   type AccountState,
   type Proxy,
+  type RecheckResult,
   type TierConcurrency,
   type WarmupState,
 } from '@/api/client'
@@ -306,6 +307,42 @@ async function remove(a: Account) {
   if (ok) act(a, '删除', () => api.del(`/api/admin/accounts/${a.id}`))
 }
 
+// --- 检测封禁账号是否解封（申诉通过后用） ---
+
+// 因条款封禁停用的账号（原因带 TOS_VIOLATION，和状态徽章的"已封禁"一致）；有这样的账号时顶栏才出"检测封禁"。
+const banned = computed(() => accounts.value.filter((a) => a.status !== 'enabled' && a.disabled_reason?.includes('TOS_VIOLATION')))
+const rechecking = ref(false)
+async function recheckBanned() {
+  const n = banned.value.length
+  const ok = await confirm({
+    title: `检测 ${n} 个封禁账号是否解封？`,
+    description: '每个账号用 gemini-3.5-flash-lite 发一条 "Hi"，会记进用量、消耗少量额度；能正常调用的自动启用。',
+    confirmText: '检测',
+  })
+  if (!ok) return
+  rechecking.value = true
+  try {
+    const { results } = await api.post<{ results: RecheckResult[] }>('/api/admin/accounts/recheck-banned')
+    const unbanned = results.filter((r) => r.result === 'unbanned').length
+    const still = results.filter((r) => r.result === 'banned').length
+    const failed = results.filter((r) => r.result === 'failed')
+    const parts = [unbanned && `${unbanned} 个已解封并启用`, still && `${still} 个仍被封禁`, failed.length && `${failed.length} 个没检测成`].filter(Boolean)
+    // 没检测成的逐个列出原因（最多 5 个），同批量同步
+    const lines = failed.slice(0, 5).map((r) => `${r.email}：${r.message || r.kind || '未知原因'}`)
+    if (failed.length > 5) lines.push(`另有 ${failed.length - 5} 个没检测成`)
+    const options: ExternalToast = failed.length ? { description: lines.join('\n'), duration: 12000, classes: { description: 'whitespace-pre-line' } } : {}
+    const title = `检测封禁账号：${parts.join('，') || '没有封禁账号'}`
+    if (failed.length) toast.warning(title, options)
+    else if (unbanned) toast.success(title)
+    else toast.info(title)
+    await load()
+  } catch (e) {
+    toastError('检测封禁账号失败', e)
+  } finally {
+    rechecking.value = false
+  }
+}
+
 // --- 批量操作 ---
 
 // 勾选的账号 ID；表头勾选框部分勾选时显示为横杠。
@@ -411,6 +448,10 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
       <!-- 显示列只对表格有用：和表格同一个容器查询，卡片布局时不显示 -->
       <div class="hidden @min-[68rem]/main:block"><ColumnSettings v-model="columns" :defs="columnDefs" /></div>
       <!-- 分组、标签：手机上顶栏放不下，只显示图标 -->
+      <!-- 检测封禁：只在有被封禁的账号时出现，手机上只显示图标 -->
+      <Button v-if="banned.length" variant="outline" size="sm" class="max-sm:px-2" :disabled="rechecking" @click="recheckBanned">
+        <RefreshCw v-if="rechecking" class="animate-spin" /><ShieldCheck v-else /><span class="max-sm:sr-only">检测封禁</span>
+      </Button>
       <Button variant="outline" size="sm" class="max-sm:px-2" @click="showGroups = true"><Folders /><span class="max-sm:sr-only">分组</span></Button>
       <Button variant="outline" size="sm" class="max-sm:px-2" @click="showTagManager = true"><Tags /><span class="max-sm:sr-only">标签</span></Button>
       <Button size="sm" @click="showAdd = true"><Plus />添加账号</Button>
