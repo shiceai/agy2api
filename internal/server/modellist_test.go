@@ -96,7 +96,8 @@ func TestHiddenModels(t *testing.T) {
 }
 
 // 列出自定义别名：默认关；打开后不带 * 的、能用的别名排在真实模型后面（保留大小写，显示名就是别名），
-// 和真实模型重名、被前面的规则抢先、带日期后缀不生效、目标不存在、通配的都不列；Key 的"允许的模型"按目标判断；
+// 和真实模型重名、被前面的规则抢先、带日期后缀不生效、目标不存在、通配的都不列；号池本来就认的名字（带 [1m]）不走规则
+// 也能用，照样列出，目标是它实际对应的模型，同名的只列一次；Key 的"允许的模型"按对应的模型判断；
 // 隐藏规则对别名同样生效；管理端拿到能列出的别名；设置重启后从库加载。
 func TestListAliases(t *testing.T) {
 	svc, st := newTestService(t)
@@ -110,8 +111,10 @@ func TestListAliases(t *testing.T) {
 		"ghost => gemini-9-ultra",             // 目标不存在
 		"fast-* => gemini-3-flash-high",       // 通配
 		"flash => gemini-3-flash-high",
-		"my-pro => gemini-3-flash-high", // 被第一条抢先
-		"old-20250101 => gemini-3-pro",  // 日期后缀会被去掉，这条匹配不到
+		"my-pro => gemini-3-flash-high",           // 被第一条抢先
+		"old-20250101 => gemini-3-pro",            // 日期后缀会被去掉，这条匹配不到
+		"gemini-3-pro[1m] => gemini-3-flash-high", // 号池本来就认（去掉 [1m] 是 gemini-3-pro），规则用不上
+		"Gemini-3-Pro[1M] => gemini-3-flash-high", // 同一个名字，只列一次
 	}, "\n")
 	raw, _ := json.Marshal(modelAliasView{UsePresets: true, Rules: rules})
 	if resp := doReq(t, srv, http.MethodPut, "/api/admin/settings/model-aliases", nil, string(raw)); resp.StatusCode != http.StatusOK {
@@ -149,7 +152,7 @@ func TestListAliases(t *testing.T) {
 
 	putList(modelListView{ListAliases: true})
 	got, display := gemini(auth)
-	if joined := strings.Join(got, ","); joined != "gemini-3-flash-high,gemini-3-pro,My-Pro,flash" {
+	if joined := strings.Join(got, ","); joined != "gemini-3-flash-high,gemini-3-pro,My-Pro,flash,gemini-3-pro[1m]" {
 		t.Fatalf("应只在真实模型后面列出能用的别名：%s", joined)
 	}
 	if display["My-Pro"] != "My-Pro" {
@@ -160,7 +163,8 @@ func TestListAliases(t *testing.T) {
 		t.Fatalf("Anthropic 格式的列表也应列出别名：%s", body)
 	}
 
-	// Key 只允许 gemini-3-flash-high：目标是它的别名列出，目标是 gemini-3-pro 的不列。
+	// Key 只允许 gemini-3-flash-high：目标是它的别名列出，目标是 gemini-3-pro 的不列（gemini-3-pro[1m] 规则写的是
+	// gemini-3-flash-high，但实际对应 gemini-3-pro，按实际的判断）。
 	var limited struct {
 		Secret string `json:"secret"`
 	}
@@ -170,7 +174,7 @@ func TestListAliases(t *testing.T) {
 	}
 
 	putList(modelListView{Hidden: "FLASH", ListAliases: true})
-	if got, _ := gemini(auth); strings.Join(got, ",") != "gemini-3-flash-high,gemini-3-pro,My-Pro" {
+	if got, _ := gemini(auth); strings.Join(got, ",") != "gemini-3-flash-high,gemini-3-pro,My-Pro,gemini-3-pro[1m]" {
 		t.Fatalf("隐藏规则应对别名生效：%v", got)
 	}
 
@@ -179,8 +183,9 @@ func TestListAliases(t *testing.T) {
 		Aliases  []listedAlias `json:"aliases"`
 	}
 	decode(t, doReq(t, srv, http.MethodGet, "/api/admin/settings/model-list", nil, ""), &view)
-	if !view.Settings.ListAliases || len(view.Aliases) != 2 || view.Aliases[0] != (listedAlias{ID: "My-Pro", Target: "gemini-3-pro"}) ||
-		view.Aliases[1] != (listedAlias{ID: "flash", Target: "gemini-3-flash-high"}) {
+	if !view.Settings.ListAliases || len(view.Aliases) != 3 || view.Aliases[0] != (listedAlias{ID: "My-Pro", Target: "gemini-3-pro"}) ||
+		view.Aliases[1] != (listedAlias{ID: "flash", Target: "gemini-3-flash-high"}) ||
+		view.Aliases[2] != (listedAlias{ID: "gemini-3-pro[1m]", Target: "gemini-3-pro"}) {
 		t.Fatalf("管理端应拿到开关和能列出的别名（不管隐藏规则）：%+v", view)
 	}
 

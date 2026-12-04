@@ -822,12 +822,21 @@ const customAliases = () =>
       const name = l.split('=>')[0].trim()
       return { name, pattern: name.toLowerCase(), target: l.split('=>')[1].trim() }
     })
-// 能列进模型列表的别名（简化版）：不带 *、名字不是目录里的模型、第一条匹配的就是它、目标在目录里。
+// 能列进模型列表的别名（简化版）：不带 *，按名字调用真能用的。名字本身是目录里的模型不列；去掉 [1m] 或日期后是目录里的
+// 模型的，规则用不上但名字能用，照实际模型列出；其余要第一条匹配的就是它、目标在目录里。同名的只列一次。
 const listableAliases = () => {
   const rules = customAliases()
-  return rules
-    .filter((r) => !r.pattern.includes('*') && !knownModel(r.pattern) && rules.find((x) => aliasGlob(x.pattern, r.pattern)) === r && knownModel(r.target))
-    .map((r) => ({ id: r.name, target: r.target }))
+  const seen = new Set<string>()
+  const out: { id: string; target: string }[] = []
+  for (const r of rules) {
+    if (r.pattern.includes('*') || knownModel(r.pattern) || seen.has(r.pattern)) continue
+    const normalized = r.pattern.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '')
+    const target = normalized !== r.pattern && knownModel(normalized) ? normalized : rules.find((x) => aliasGlob(x.pattern, normalized)) === r ? r.target : ''
+    if (!target || !knownModel(target)) continue
+    seen.add(r.pattern)
+    out.push({ id: r.name, target })
+  }
+  return out
 }
 // 对外模型列表的隐藏规则和列出别名的开关（演示站只存在内存里）；对外模型取目录里列出的（分档的合成家族名）。
 let modelListSettings = { hidden: '', list_aliases: false }

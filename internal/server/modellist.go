@@ -96,22 +96,36 @@ type listedAlias struct {
 }
 
 // aliasModels 返回能列进模型列表的自定义别名，按规则顺序，不管开关和隐藏规则。只看不带 * 的规则（通配和预置规则没有
-// 具体名字），按这个名字走一遍和请求相同的解析：命中的要正是这条规则（和真实模型重名、被前面的规则抢先、带日期后缀
-// 被去掉等情况下别名不生效），目标在 scope 的账号目录里（只查内存），allow 允许目标（Key 的"允许的模型"按换过之后的
-// 模型判断，和调用一致）。
+// 具体名字），按这个名字走一遍和请求相同的解析，列出按名字调用真能用的：
+//   - 命中的是这条规则：目标是规则的目标；
+//   - 号池本来就认这个名字（去掉 [1m] 这类标记或日期后就是号池里的模型），规则用不上，但名字能用，照样列出，目标是它
+//     实际对应的模型；名字就是那个模型时不列，免得和真实模型重复；
+//   - 被前面的规则抢先的不列（名字换成了别的目标，和这条规则写的不一样）。
+//
+// 对应的模型要在 scope 的账号目录里（只查内存），allow 允许它（Key 的"允许的模型"按换过之后的模型判断，和调用一致）。
+// 同一个名字（不分大小写）只列一次。
 func (s *Service) aliasModels(scope pool.Scope, allow func(model string) bool) []listedAlias {
 	rules := s.aliases.list()
 	out := []listedAlias{}
+	seen := map[string]bool{}
 	for i := range rules {
 		r := &rules[i]
 		if strings.Contains(r.Pattern, "*") {
 			continue
 		}
-		res := resolveModelAlias(r.listName(), rules, s.relay.KnownModel)
-		if res.Rule != r || !s.relay.HasModel(scope, r.Target) || !allow(r.Target) {
+		name := r.listName()
+		res := resolveModelAlias(name, rules, s.relay.KnownModel)
+		switch {
+		case res.Rule == r:
+		case res.Rule == nil && !strings.EqualFold(name, res.Target):
+		default:
 			continue
 		}
-		out = append(out, listedAlias{ID: r.listName(), Target: r.Target})
+		if seen[strings.ToLower(name)] || !s.relay.HasModel(scope, res.Target) || !allow(res.Target) {
+			continue
+		}
+		seen[strings.ToLower(name)] = true
+		out = append(out, listedAlias{ID: name, Target: res.Target})
 	}
 	return out
 }
