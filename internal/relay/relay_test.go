@@ -322,6 +322,7 @@ type env struct {
 	t     *testing.T
 	relay *Relay
 	up    *fakeUpstream
+	base  string // 假上游的地址（令牌、身份和上游都是它）
 	store *store.Store
 	enc   *cryptox.Cipher
 	ids   map[string]int64 // refresh token → 账号 ID
@@ -343,7 +344,7 @@ func newEnv(t *testing.T, accounts ...string) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, up: up, store: st, enc: enc, ids: map[string]int64{}}
+	e := &env{t: t, up: up, base: srv.URL, store: st, enc: enc, ids: map[string]int64{}}
 	for _, rt := range accounts {
 		a := &store.Account{Email: rt + "@example.com", ProjectID: "p-" + rt, RefreshToken: rt}
 		if err := st.CreateAccount(context.Background(), enc, a); err != nil {

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -133,10 +135,26 @@ func (r *Response) StreamUsage() *Usage {
 	return r.stream.usage()
 }
 
+// NotSentError 表示生成请求没发到上游就失败了：连不上代理或上游、TLS 握手失败或超时、发送中途断开。上游没收到完整的
+// 请求，不会生成也不扣额度，在同一账号上重发是安全的。Error 和原错误相同，errors.As 能取到里面的原错误（如 ProxyError）。
+type NotSentError struct {
+	Err error
+}
+
+func (e *NotSentError) Error() string { return e.Err.Error() }
+func (e *NotSentError) Unwrap() error { return e.Err }
+
+// IsNotSent 报告错误是不是生成请求没发到上游就失败了（见 NotSentError）。
+func IsNotSent(err error) bool {
+	var ne *NotSentError
+	return errors.As(err, &ne)
+}
+
 // Generate 向 Cloud Code v1internal 发送生成请求，基址按数据面策略回退（见 basePolicy）。
 // proxy 是账号绑定的代理（空为直连）；userAgent 是该账号实际要用的 User-Agent（见 Client.UserAgentFor），空时用默认值；
 // payload 由 BuildEnvelope 生成。
-// 拿到响应（含非 2xx）就返回，交给调用方分类；所有基址都连不上才返回 error。流式由 alt=sse 决定。
+// 拿到响应（含非 2xx）就返回，交给调用方分类；所有基址都连不上才返回 error，请求在哪个基址都没完整发出去时包成
+// NotSentError（客户端取消的不包）。流式由 alt=sse 决定。
 func (c *Client) Generate(ctx context.Context, proxy, accessToken, userAgent string, payload []byte, stream, hideThoughts bool) (*Response, error) {
 	rt, err := c.route(proxy)
 	if err != nil {
@@ -149,8 +167,21 @@ func (c *Client) Generate(ctx context.Context, proxy, accessToken, userAgent str
 	if stream {
 		method, query = "streamGenerateContent", "?alt=sse"
 	}
-	resp, err := c.postWithFallback(ctx, rt.data, dataPlane, method, query, cloudCodeHeaders(accessToken, userAgent), payload)
+	// 请求整个写完（HTTP/1 写完请求体、HTTP/2 发出结束标记）才算发到了上游，之前失败的（包括写到一半）上游不会处理。
+	// 基址回退时每个基址的请求都带这个跟踪，任一基址发出去过就算发出（上游可能已经在生成）。
+	var sent atomic.Bool
+	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				sent.Store(true)
+			}
+		},
+	})
+	resp, err := c.postWithFallback(traced, rt.data, dataPlane, method, query, cloudCodeHeaders(accessToken, userAgent), payload)
 	if err != nil {
+		if !sent.Load() && ctx.Err() == nil {
+			return nil, &NotSentError{Err: err}
+		}
 		return nil, err
 	}
 	headerAt := time.Now()
