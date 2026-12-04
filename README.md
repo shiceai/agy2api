@@ -93,7 +93,8 @@ curl http://127.0.0.1:8249/v1beta/models/gemini-3-flash:generateContent \
 
 模型列表（`/v1/models`）和官方客户端一致：分档的模型只列家族名（如 `gemini-4-neon`、`claude-opus-5-5`），档位按请求里的
 思考参数（`reasoning_effort`、`thinkingLevel` 等）选，没给时用"设置 → 思考档位"的默认档；带档位的名字（如 `gemini-4-neon-high`）也能直接用。
-不想让下游看到的模型（如 `claude-*`）可以在"设置 → 模型 → 模型列表"里隐藏，按名字照样能调用。
+不想让下游看到的模型（如 `claude-*`）可以在"设置 → 模型 → 模型列表"里隐藏，按名字照样能调用；那里也可以打开"列出自定义别名"，
+让自己加的模型别名出现在列表里。
 
 上公网前请看[部署说明](docs/deploy.md)：HTTPS 反向代理、管理端访问限制、备份和升级、卸载，以及手动部署方式。
 各接口的转换规则和限制见[接口说明](docs/api.md)。

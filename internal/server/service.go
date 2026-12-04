@@ -45,6 +45,8 @@ type Service struct {
 	aliases modelAliases
 	// hidden 是对外模型列表里隐藏的模型（见 modellist.go），零值可用。
 	hidden hiddenModels
+	// listAliases 为真时不带 * 的自定义别名也列进对外模型列表（见 modellist.go 的 aliasModels），默认关。
+	listAliases atomic.Bool
 	// clientSystemAsUser 为真时把 Anthropic、Responses 入站客户端的 system 降为用户消息（见 anthropic_compat.go），默认开。
 	clientSystemAsUser atomic.Bool
 	// webSearch 为真时单独的联网搜索请求交给上游的搜索模型（见 anthropic_websearch.go），请求处理设置里的开关，默认开。

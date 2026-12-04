@@ -29,10 +29,13 @@ const inboundBodyLimit = 16 << 20
 
 // listModels 返回对外列出的模型（见 antigravity.PublicModels：官方客户端的模型选择器和辅助用途里有的，分档的
 // 合成家族名）；Key 限制了模型时只列允许的，家族不允许但允许了其中某些档位时列这些档位；Key 限定了分组时
-// 只列这些分组的账号支持的；设置里隐藏的模型不列（见 modellist.go，按名字照样能调用）。格式按调用的接口（见 inboundProtocol）：Gemini 的 models[]，Anthropic 或 OpenAI 的 data[]。
+// 只列这些分组的账号支持的；设置里隐藏的模型不列（见 modellist.go，按名字照样能调用）；打开"列出自定义别名"时，
+// 能用的自定义别名排在后面，显示名就是别名（见 aliasModels）。格式按调用的接口（见 inboundProtocol）：Gemini 的 models[]，
+// Anthropic 或 OpenAI 的 data[]。
 func (s *Service) listModels(w http.ResponseWriter, r *http.Request) {
 	key := apiKeyFromContext(r.Context())
-	listed := antigravity.PublicModels(s.relay.Models(keyScope(r.Context())))
+	scope := keyScope(r.Context())
+	listed := antigravity.PublicModels(s.relay.Models(scope))
 	models := make([]map[string]any, 0, len(listed))
 	protocol := inboundProtocol(r)
 	add := func(id, displayName string) {
@@ -56,6 +59,13 @@ func (s *Service) listModels(w http.ResponseWriter, r *http.Request) {
 		for _, t := range m.Tiers {
 			if keyAllowsModel(key, t.ID) && !s.hidden.hides(t.ID) {
 				add(t.ID, t.DisplayName)
+			}
+		}
+	}
+	if s.listAliases.Load() {
+		for _, a := range s.aliasModels(scope, func(m string) bool { return keyAllowsModel(key, m) }) {
+			if !s.hidden.hides(a.ID) {
+				add(a.ID, a.ID)
 			}
 		}
 	}

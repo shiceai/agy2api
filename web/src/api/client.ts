@@ -115,14 +115,18 @@ export interface ModelAliasResponse {
   settings: ModelAliasSettings
   presets: AliasRule[]
 }
-// ModelListSettings 是对外模型列表的设置：hidden 是隐藏规则，每行一个完整模型名或带 * 的通配，# 开头是注释。
+// ModelListSettings 是对外模型列表的设置：hidden 是隐藏规则，每行一个完整模型名或带 * 的通配，# 开头是注释；
+// list_aliases 为真时不带 * 的自定义别名也列出。
 export interface ModelListSettings {
   hidden: string
+  list_aliases: boolean
 }
-// ModelListResponse 带上号池对外列出的模型（不管隐藏规则），管理端预览和点选用。
+// ModelListResponse 带上号池对外列出的模型（不管隐藏规则）和能列出的自定义别名（按已保存的别名规则，不管开关），
+// 管理端预览和点选用。
 export interface ModelListResponse {
   settings: ModelListSettings
   models: { id: string; name: string }[]
+  aliases: { id: string; target: string }[]
 }
 // AliasTestResult 是试解析的结果：target 是交给号池的名字，rule 是命中的规则（没走规则时为 null），
 // resolved 是按家族和档位最终用的模型（号池里没有时不出现）。

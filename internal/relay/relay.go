@@ -164,7 +164,13 @@ func (r *Relay) Models(scope pool.Scope) []antigravity.ModelInfo {
 // KnownModel 报告号池目录里有没有这个模型（精确 ID 或家族名），只查内存、不刷新目录。模型别名解析用它
 // 判断客户端的模型名要不要映射。
 func (r *Relay) KnownModel(requested string) bool {
-	_, ok := r.pool.Lookup(nil, requested, r.config().configuredTier(requested))
+	return r.HasModel(nil, requested)
+}
+
+// HasModel 报告 scope 里的账号目录能不能解析这个模型（精确 ID 或家族名），只查内存、不刷新目录。下游模型列表
+// 列别名时用它判断目标在不在，列一次模型不会因为某个目标不存在去请求上游。
+func (r *Relay) HasModel(scope pool.Scope, requested string) bool {
+	_, ok := r.pool.Lookup(scope, requested, r.config().configuredTier(requested))
 	return ok
 }
 

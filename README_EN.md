@@ -121,7 +121,8 @@ The model list (`/v1/models`) matches the official client: models with thinking 
 `gemini-4-neon` or `claude-opus-5-5`), and the tier follows the request's thinking parameters (`reasoning_effort`,
 `thinkingLevel` and so on), falling back to the default tier under Settings -> Thinking tiers. Tiered names (such as
 `gemini-4-neon-high`) work as well. Models you do not want downstream clients to see (such as `claude-*`) can be hidden
-from the list under Settings -> Models -> Model list; they can still be called by name.
+from the list under Settings -> Models -> Model list; they can still be called by name. The same card can also list your
+custom model aliases.
 
 Before exposing it to the internet, read the [deployment guide](docs/deploy.md) (in Chinese): HTTPS reverse proxy,
 admin access control, backup and upgrade, uninstalling, and manual deployment. The conversion rules and limits of each

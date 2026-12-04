@@ -25,10 +25,20 @@ type modelAliasView struct {
 	Rules string `json:"rules"`
 }
 
-// aliasRule 是一条别名规则。Pattern 是小写的通配模式，Target 是目标模型（精确 ID 或家族名）。
+// aliasRule 是一条别名规则。Pattern 是小写的通配模式，Target 是目标模型（精确 ID 或家族名）；
+// name 是规则里写的别名（保留大小写），列进下游模型列表时用它。
 type aliasRule struct {
 	Pattern string `json:"pattern"`
 	Target  string `json:"target"`
+	name    string
+}
+
+// listName 返回别名列进模型列表时的名字：规则里写的原样，预置规则没有时用模式。
+func (r aliasRule) listName() string {
+	if r.name != "" {
+		return r.name
+	}
+	return r.Pattern
 }
 
 // presetAliases 是预置规则：Claude Code 等客户端发官方模型名，号池里的 Claude 是 claude-opus-5-5、
@@ -64,14 +74,14 @@ func parseAliasRules(text string) ([]aliasRule, error) {
 			continue
 		}
 		pattern, target, ok := strings.Cut(line, aliasSeparator)
-		pattern, target = strings.ToLower(strings.TrimSpace(pattern)), strings.TrimSpace(target)
+		pattern, target = strings.TrimSpace(pattern), strings.TrimSpace(target)
 		if !ok || pattern == "" || target == "" {
 			return nil, fmt.Errorf("第 %d 行格式不对，应为 别名 => 目标", i+1)
 		}
 		if strings.ContainsAny(target, "* \t") {
 			return nil, fmt.Errorf("第 %d 行的目标不能带通配符或空格", i+1)
 		}
-		rules = append(rules, aliasRule{Pattern: pattern, Target: target})
+		rules = append(rules, aliasRule{Pattern: strings.ToLower(pattern), Target: target, name: pattern})
 	}
 	return rules, nil
 }
