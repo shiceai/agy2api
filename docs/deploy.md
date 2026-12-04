@@ -109,7 +109,8 @@ journalctl -u agy2api -f
 
 ## 反向代理
 
-网关有流式响应（SSE），反代要关掉缓冲；非流式请求最长 10 分钟，读超时要比它长；入站请求体上限 16 MiB。
+网关有流式响应（SSE），反代要关掉缓冲；非流式请求最长 10 分钟，读超时要比它长；入站请求体上限 32 MiB，反代的上限不要比它小
+（被反代拦下的请求到不了网关，用量里也看不到）。
 
 Caddy（自动申请 HTTPS 证书，SSE 会自动逐块转发）：
 
@@ -127,7 +128,7 @@ server {
     server_name api.example.com;
     # ssl_certificate、ssl_certificate_key 省略
 
-    client_max_body_size 16m;
+    client_max_body_size 32m;
 
     location / {
         proxy_pass http://127.0.0.1:8249;

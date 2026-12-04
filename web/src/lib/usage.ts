@@ -25,6 +25,7 @@ export const resultLabels: Record<string, string> = {
   model_not_allowed: '密钥不允许该模型',
   client_filtered: '客户端名称被拦截',
   remote_image: '图片链接处理失败',
+  request_too_large: '请求体太大',
   stream_idle: '流式空闲超时',
   response_too_large: '响应过大',
   request_rejected: '请求被拒',

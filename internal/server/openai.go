@@ -27,12 +27,13 @@ func isOpenAIModelsRequest(r *http.Request) bool {
 	return p == "/v1/models" || (strings.HasPrefix(p, "/v1/models/") && !strings.Contains(p, ":"))
 }
 
-// readOpenAIRequest 读取并转换 Chat Completions 请求体，失败时已写回 413 或 400。
-func readOpenAIRequest(w http.ResponseWriter, r *http.Request) (*openai.Request, bool) {
+// readOpenAIRequest 读取并转换 Chat Completions 请求体，失败时已写回 413 或 400；超过上限时另记一条用量。
+func (s *Service) readOpenAIRequest(w http.ResponseWriter, r *http.Request, start time.Time) (*openai.Request, bool) {
 	body, err := readRequestBody(w, r, inboundBodyLimit)
 	switch {
 	case errors.Is(err, errBodyTooLarge):
-		writeJSON(w, http.StatusRequestEntityTooLarge, openai.ErrorBody(http.StatusRequestEntityTooLarge, "request body exceeds 16 MiB"))
+		s.recordTooLarge(r, partialRequest(r, body), start)
+		writeJSON(w, http.StatusRequestEntityTooLarge, openai.ErrorBody(http.StatusRequestEntityTooLarge, bodyTooLargeMessage))
 		return nil, false
 	case err != nil:
 		writeJSON(w, http.StatusBadRequest, openai.ErrorBody(http.StatusBadRequest, "read body: "+err.Error()))
@@ -52,7 +53,7 @@ func readOpenAIRequest(w http.ResponseWriter, r *http.Request) (*openai.Request,
 // handleChatCompletions 处理 POST /v1/chat/completions。
 func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	in, ok := readOpenAIRequest(w, r)
+	in, ok := s.readOpenAIRequest(w, r, start)
 	if !ok {
 		return
 	}

@@ -19,13 +19,16 @@ import (
 // 请求转成 Gemini 格式交给执行层（选号、换号、会话粘性、用量记录等都复用），响应再转回 Messages 格式
 // （转换见 internal/anthropic）。
 
-// readAnthropicRequest 读取并转换 Messages 请求体，失败时已写回 413 或 400。
+// readAnthropicRequest 读取并转换 Messages 请求体，失败时已写回 413 或 400；超过上限的生成请求另记一条用量（计数请求不记）。
 // 开启客户端兼容（默认）时把客户端 system 降为开头的用户消息（见 anthropic_compat.go）。
-func (s *Service) readAnthropicRequest(w http.ResponseWriter, r *http.Request, countOnly bool) (*anthropic.Request, bool) {
+func (s *Service) readAnthropicRequest(w http.ResponseWriter, r *http.Request, start time.Time, countOnly bool) (*anthropic.Request, bool) {
 	body, err := readRequestBody(w, r, inboundBodyLimit)
 	switch {
 	case errors.Is(err, errBodyTooLarge):
-		writeJSON(w, http.StatusRequestEntityTooLarge, anthropic.ErrorBody(http.StatusRequestEntityTooLarge, "request body exceeds 16 MiB"))
+		if !countOnly {
+			s.recordTooLarge(r, partialRequest(r, body), start)
+		}
+		writeJSON(w, http.StatusRequestEntityTooLarge, anthropic.ErrorBody(http.StatusRequestEntityTooLarge, bodyTooLargeMessage))
 		return nil, false
 	case err != nil:
 		writeJSON(w, http.StatusBadRequest, anthropic.ErrorBody(http.StatusBadRequest, "read body: "+err.Error()))
@@ -49,7 +52,7 @@ func (s *Service) readAnthropicRequest(w http.ResponseWriter, r *http.Request, c
 // handleMessages 处理 POST /v1/messages。
 func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	in, ok := s.readAnthropicRequest(w, r, false)
+	in, ok := s.readAnthropicRequest(w, r, start, false)
 	if !ok {
 		return
 	}
@@ -137,7 +140,7 @@ func convertStream(body io.Reader, st streamConverter) {
 
 // handleMessagesCountTokens 处理 POST /v1/messages/count_tokens：优先问上游，失败时本地估算（同 Gemini 的 countTokens）。
 func (s *Service) handleMessagesCountTokens(w http.ResponseWriter, r *http.Request) {
-	in, ok := s.readAnthropicRequest(w, r, true)
+	in, ok := s.readAnthropicRequest(w, r, time.Now(), true)
 	if !ok {
 		return
 	}

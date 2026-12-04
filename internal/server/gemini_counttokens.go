@@ -11,7 +11,7 @@ import (
 
 // handleCountTokens 处理 :countTokens。优先走上游；模型不存在返回 404，其它失败回退本地估算。
 func (s *Service) handleCountTokens(w http.ResponseWriter, r *http.Request, model string) {
-	geminiReq, ok := readGeminiRequest(w, r)
+	geminiReq, ok := readGeminiRequest(w, r, nil)
 	if !ok {
 		return
 	}

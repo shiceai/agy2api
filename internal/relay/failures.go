@@ -26,6 +26,7 @@ const (
 	KindModelNotAllowed = "model_not_allowed" // API Key 不允许请求这个模型
 	KindClientFiltered  = "client_filtered"   // system 提示词命中客户端名称过滤的拦截规则
 	KindRemoteImage     = "remote_image"      // 远程图片 URL 下载/内联失败
+	KindRequestTooLarge = "request_too_large" // 请求体超过入站上限（没读完，没有发往上游）
 	// KindResponseTooLarge：上游非流式响应超过大小上限（antigravity.ErrResponseTooLarge），生成完成了但结果给不了客户端。
 	KindResponseTooLarge = "response_too_large"
 	// KindRequestRejected：rejectedAccounts 个账号都对同一请求回了不带原因码、不带恢复时间的 429（账号额度快照没显示已用完），
@@ -63,6 +64,7 @@ var failureSources = map[string]string{
 	KindContextRejected:                         SourceGateway,
 	KindPoolPaused:                              SourceGateway,
 	KindRemoteImage:                             SourceGateway,
+	KindRequestTooLarge:                         SourceGateway,
 	KindModelNotFound:                           SourceGateway,
 	KindNoAccount:                               SourceGateway,
 	KindResponseTooLarge:                        SourceGateway,
@@ -78,8 +80,8 @@ func FailureSource(kind string) string {
 }
 
 // callerKinds 是调用方自己造成的失败：请求本身有错（上游回 4xx）、上游找不到模型（多半是模型已下线，调用方该换模型）、
-// 客户端断开、被 Key 的额度或允许的模型、客户端过滤、被拒上下文拦下、远程图片下载失败、模型不存在、非流式响应太大
-// （该用流式）。概览的请求健康不把它们算进可用率。
+// 客户端断开、被 Key 的额度或允许的模型、客户端过滤、被拒上下文拦下、远程图片下载失败、请求体太大、模型不存在、
+// 非流式响应太大（该用流式）。概览的请求健康不把它们算进可用率。
 var callerKinds = map[string]bool{
 	string(antigravity.KindClientError): true,
 	string(antigravity.KindNotFound):    true,
@@ -89,6 +91,7 @@ var callerKinds = map[string]bool{
 	KindClientFiltered:                  true,
 	KindContextRejected:                 true,
 	KindRemoteImage:                     true,
+	KindRequestTooLarge:                 true,
 	KindModelNotFound:                   true,
 	KindResponseTooLarge:                true,
 }

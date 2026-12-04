@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tidwall/gjson"
 
 	"github.com/shiceai/agy2api/internal/anthropic"
 	"github.com/shiceai/agy2api/internal/antigravity"
@@ -24,8 +25,12 @@ import (
 	"github.com/shiceai/agy2api/internal/store"
 )
 
-// inboundBodyLimit 是入站 Gemini 请求体上限（16 MiB）。
-const inboundBodyLimit = 16 << 20
+// inboundBodyLimit 是入站请求体的上限，各入站接口共用，和 Anthropic 官方 Messages 接口一样是 32 MB（这里按 MiB，
+// 不比官方严），上限以内多大能用由上游判断。超过的回 413，生成请求另记一条用量（见 recordTooLarge）。
+const inboundBodyLimit = 32 << 20
+
+// bodyTooLargeMessage 是请求体超过入站上限时回给客户端的说明。
+var bodyTooLargeMessage = fmt.Sprintf("request body exceeds %d MiB", inboundBodyLimit>>20)
 
 // listModels 返回对外列出的模型（见 antigravity.PublicModels：官方客户端的模型选择器和辅助用途里有的，分档的
 // 合成家族名）；Key 限制了模型时只列允许的，家族不允许但允许了其中某些档位时列这些档位；Key 限定了分组时
@@ -231,6 +236,23 @@ func inboundRequest(r *http.Request, model, requested string, stream bool) relay
 	return req
 }
 
+// recordTooLarge 给请求体超过上限的生成请求记一条用量，用量页能看到，不用翻日志。req 里的模型和是否流式 Gemini 接口
+// 取自路径，其它接口见 partialRequest；大小取 Content-Length（分块上传时没有），写在说明里。
+func (s *Service) recordTooLarge(r *http.Request, req relay.Request, start time.Time) {
+	msg := bodyTooLargeMessage
+	if r.ContentLength > 0 {
+		msg += fmt.Sprintf(" (%.1f MiB)", float64(r.ContentLength)/(1<<20))
+	}
+	s.relay.RecordRejected(r.Context(), req, start, http.StatusRequestEntityTooLarge, relay.KindRequestTooLarge, msg)
+}
+
+// partialRequest 用没读完的请求体构造执行层请求，只用于给超过上限的请求记用量：模型和是否流式从读到的部分里尽量取，
+// 这两个字段排在大段内容后面时取不到（模型记空、按非流式记）。
+func partialRequest(r *http.Request, partial []byte) relay.Request {
+	model := gjson.GetBytes(partial, "model").String()
+	return inboundRequest(r, model, model, gjson.GetBytes(partial, "stream").Bool())
+}
+
 // modelPath 返回路径里 /models/ 后面的部分（模型名和方法）。模型名里可能带 /（如 假流式/gemini-2.5-flash）；
 // 客户端把 / 编码成 %2F 时 chi 按原始路径匹配，拿到的是编码后的字符串，这里解码回来。
 func modelPath(r *http.Request) string {
@@ -252,12 +274,16 @@ func splitModelAction(s string) (model, method string, ok bool) {
 	return s[:idx], s[idx+1:], true
 }
 
-// readGeminiRequest 读取并解析入站 Gemini 请求体，失败时已写回 413 或 400。
-func readGeminiRequest(w http.ResponseWriter, r *http.Request) (map[string]any, bool) {
+// readGeminiRequest 读取并解析入站 Gemini 请求体，失败时已写回 413 或 400。超过上限时调用 tooLarge（生成请求用它
+// 记用量，计数请求传 nil）。
+func readGeminiRequest(w http.ResponseWriter, r *http.Request, tooLarge func()) (map[string]any, bool) {
 	body, err := readRequestBody(w, r, inboundBodyLimit)
 	switch {
 	case errors.Is(err, errBodyTooLarge):
-		geminiError(w, http.StatusRequestEntityTooLarge, "INVALID_ARGUMENT", "request body exceeds 16 MiB")
+		if tooLarge != nil {
+			tooLarge()
+		}
+		geminiError(w, http.StatusRequestEntityTooLarge, "INVALID_ARGUMENT", bodyTooLargeMessage)
 		return nil, false
 	case err != nil:
 		geminiError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "read body: "+err.Error())
@@ -276,7 +302,7 @@ func (s *Service) handleGenerate(w http.ResponseWriter, r *http.Request, model, 
 	if s.quotaExceeded(w, r, req, start) {
 		return
 	}
-	geminiReq, ok := readGeminiRequest(w, r)
+	geminiReq, ok := readGeminiRequest(w, r, func() { s.recordTooLarge(r, req, start) })
 	if !ok {
 		return
 	}

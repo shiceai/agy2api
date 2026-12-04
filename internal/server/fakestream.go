@@ -42,7 +42,7 @@ func (s *Service) handleFakeStream(w http.ResponseWriter, r *http.Request, model
 	if s.quotaExceeded(w, r, req, start) {
 		return
 	}
-	body, ok := readGeminiRequest(w, r)
+	body, ok := readGeminiRequest(w, r, func() { s.recordTooLarge(r, req, start) })
 	if !ok {
 		return
 	}

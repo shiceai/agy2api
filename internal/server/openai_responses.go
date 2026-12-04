@@ -16,13 +16,14 @@ import (
 // OpenAI Responses 入站：POST /v1/responses（Codex 等）。只做无状态的部分，不存响应（见 internal/openai 的
 // ParseResponsesRequest）。请求转成 Gemini 格式交给执行层，响应再转回 Responses 格式；错误格式同 Chat Completions。
 
-// readResponsesRequest 读取并转换 Responses 请求体，失败时已写回 413 或 400。
+// readResponsesRequest 读取并转换 Responses 请求体，失败时已写回 413 或 400；超过上限时另记一条用量。
 // 开启客户端兼容（默认）时把客户端 system 降为开头的用户消息：上游会拦 Codex 的系统提示（见 anthropic_compat.go）。
-func (s *Service) readResponsesRequest(w http.ResponseWriter, r *http.Request) (*openai.ResponsesRequest, bool) {
+func (s *Service) readResponsesRequest(w http.ResponseWriter, r *http.Request, start time.Time) (*openai.ResponsesRequest, bool) {
 	body, err := readRequestBody(w, r, inboundBodyLimit)
 	switch {
 	case errors.Is(err, errBodyTooLarge):
-		writeJSON(w, http.StatusRequestEntityTooLarge, openai.ErrorBody(http.StatusRequestEntityTooLarge, "request body exceeds 16 MiB"))
+		s.recordTooLarge(r, partialRequest(r, body), start)
+		writeJSON(w, http.StatusRequestEntityTooLarge, openai.ErrorBody(http.StatusRequestEntityTooLarge, bodyTooLargeMessage))
 		return nil, false
 	case err != nil:
 		writeJSON(w, http.StatusBadRequest, openai.ErrorBody(http.StatusBadRequest, "read body: "+err.Error()))
@@ -46,7 +47,7 @@ func (s *Service) readResponsesRequest(w http.ResponseWriter, r *http.Request) (
 // handleResponses 处理 POST /v1/responses。
 func (s *Service) handleResponses(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	in, ok := s.readResponsesRequest(w, r)
+	in, ok := s.readResponsesRequest(w, r, start)
 	if !ok {
 		return
 	}
