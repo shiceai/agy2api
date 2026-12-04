@@ -38,6 +38,7 @@ const (
 	location400       = 4001 // 出口地区不受支持（2026-11-30 线上原文）
 	dropBeforeFrame   = 2005 // 流式回了 200 响应头，第一帧之前断开连接
 	stallBeforeFrame  = 2006 // 流式回了 200 响应头，之后不发数据，直到请求被取消
+	dropMidStream     = 2007 // 流式发一帧带用量的正常内容后断开连接
 )
 
 // quotaExhausted 是额度耗尽的 429 错误体，带 90 秒重置时间。
@@ -185,6 +186,13 @@ func (f *fakeUpstream) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		raw, _ := json.Marshal(quotaExhausted)
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n", frame(rt, nil), raw)
+	case dropMidStream:
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", frame(rt, map[string]any{"promptTokenCount": 3, "candidatesTokenCount": 5, "totalTokenCount": 8}))
+		w.(http.Flusher).Flush()
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
 	case dropBeforeFrame, stallBeforeFrame:
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)

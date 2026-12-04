@@ -478,6 +478,8 @@ type Response struct {
 	trace     *trace
 	call      *call
 	closed    bool
+	// clientDone 是客户端请求的 ctx.Done()：流式没读到结尾就关闭时据此区分客户端断开和上游断开。
+	clientDone <-chan struct{}
 }
 
 // Close 关闭上游响应、归还并发名额并写入用量记录，重复调用无副作用。
@@ -490,6 +492,16 @@ func (resp *Response) Close() error {
 	resp.call.lease.Release()
 	resp.relay.recordUsage(resp)
 	return err
+}
+
+// clientGone 报告客户端是否已经断开（请求的 ctx 已取消）。
+func (resp *Response) clientGone() bool {
+	select {
+	case <-resp.clientDone:
+		return true
+	default:
+		return false
+	}
 }
 
 // Generate 选号并调用上游生成，成功时返回 2xx 的 Response；失败时返回 *Error。
@@ -686,7 +698,8 @@ func (r *Relay) Generate(ctx context.Context, req Request) (*Response, error) {
 					}
 				}
 				log.DebugContext(ctx, "上游响应", "status", up.Status, "proto", up.Proto, "latency_ms", time.Since(start).Milliseconds())
-				return &Response{Status: up.Status, Body: body, relay: r, cfg: cfg, req: req, requestID: logx.RequestID(ctx), trace: tr, call: c}, nil
+				return &Response{Status: up.Status, Body: body, relay: r, cfg: cfg, req: req, requestID: logx.RequestID(ctx), trace: tr, call: c,
+					clientDone: ctx.Done()}, nil
 			}
 			// 流式在第一帧发给客户端之前就出错：客户端什么都还没收到，可以透明地换号。错误帧按非 2xx 处理（下面），
 			// 断开、空闲超时按连接失败处理。
@@ -1128,11 +1141,13 @@ func usageRecord(requestID string, req Request, tr *trace, c *call) *store.Usage
 // 成功的那次尝试在这里才记进尝试列表：耗时要算到流读完。
 //
 // 流式中途出错时客户端收到的是 200 加一个错误事件，用量记成失败，Token 记已收到的部分：空闲断开记 504；
-// 上游推来错误帧记它的状态码，并且和非 2xx 一样处理账号（冷却、停用）。
+// 上游推来错误帧记它的状态码，并且和非 2xx 一样处理账号（冷却、停用）；上游连接中途断开记 502。
+// 客户端在输出中途断开时记 499，Token 同样记已收到的部分（上游这时扣不扣额度没实测过）。
 func (r *Relay) recordUsage(resp *Response) {
 	c, up := resp.call, resp.call.up
 	rec := usageRecord(resp.requestID, resp.req, resp.trace, c)
 	var uerr *store.UsageError
+	cut, readErr := up.StreamIncomplete()
 	switch se := up.StreamError(); {
 	case streamIdled(up.Body):
 		uerr = &store.UsageError{Kind: KindStreamIdle,
@@ -1144,8 +1159,19 @@ func (r *Relay) recordUsage(resp *Response) {
 		uerr = &store.UsageError{Kind: string(se.Kind), Reason: se.Reason, Message: se.Message}
 		rec.StatusCode = se.Status
 		resp.trace.add(c.try, c.lease, c.started, se.Status, string(se.Kind), se.Message, cooldown)
-	default:
+	case !cut:
 		resp.trace.add(c.try, c.lease, c.started, up.Status, "success", "", 0)
+	case readErr == nil || resp.clientGone():
+		// 没读到结尾：请求的 ctx 取消了，或者读上游没出错却停了（转发给客户端失败），都是客户端断开。
+		uerr = &store.UsageError{Kind: KindCanceled, Message: "客户端在输出中途断开"}
+		rec.StatusCode = StatusClientClosed
+		resp.trace.add(c.try, c.lease, c.started, up.Status, KindCanceled, uerr.Message, 0)
+	default:
+		uerr = &store.UsageError{Kind: KindTransport, Message: "upstream connection lost mid-stream: " + readErr.Error()}
+		rec.StatusCode = http.StatusBadGateway
+		resp.trace.add(c.try, c.lease, c.started, up.Status, KindTransport, uerr.Message, 0)
+		slog.WarnContext(logx.WithRequestID(context.Background(), resp.requestID), "上游在流式中途断开",
+			"account_id", c.lease.Account.ID, "model", c.lease.Model, "err", readErr)
 	}
 	usage := up.Usage
 	if usage == nil {

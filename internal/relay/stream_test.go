@@ -125,7 +125,8 @@ func TestMidStreamErrorFrame(t *testing.T) {
 	}
 }
 
-// 流式中途出错时给客户端的错误事件：空闲断开 504，错误帧按分类改写，正常结束和其它错误不发。
+// 流式中途出错时给客户端的错误事件：空闲断开 504，错误帧按分类改写，其它读取错误（上游连接断开）502；
+// 正常结束和客户端断开不发。
 func TestStreamFailure(t *testing.T) {
 	cases := []struct {
 		err    error
@@ -135,6 +136,8 @@ func TestStreamFailure(t *testing.T) {
 		{&antigravity.StreamError{UpstreamError: antigravity.UpstreamError{Status: 429, Kind: antigravity.KindRateLimit}}, http.StatusTooManyRequests},
 		{&antigravity.StreamError{UpstreamError: antigravity.UpstreamError{Status: 500, Kind: antigravity.KindServerError, Message: "internal detail"}}, http.StatusServiceUnavailable},
 		{&antigravity.StreamError{UpstreamError: antigravity.UpstreamError{Status: 400, Kind: antigravity.KindClientError, Message: "bad part"}}, http.StatusBadRequest},
+		{io.ErrUnexpectedEOF, http.StatusBadGateway},
+		{nil, 0},
 		{io.EOF, 0},
 		{context.Canceled, 0},
 	}
@@ -146,6 +149,69 @@ func TestStreamFailure(t *testing.T) {
 		if re != nil && tc.status >= 500 && strings.Contains(re.Message, "internal detail") {
 			t.Fatalf("5xx 不应把上游原文发给客户端：%s", re.Message)
 		}
+	}
+}
+
+// 流式没读到结尾就结束：上游连接中途断开记 502 transport，客户端断开（取消请求，或网关转发失败后不再读上游）记
+// 499 canceled；都不冷却账号，Token 记最后一个带用量的帧报的数。
+func TestStreamCutMidway(t *testing.T) {
+	body := map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}}}}
+	cases := []struct {
+		name   string
+		script int
+		read   func(t *testing.T, resp *Response, cancel context.CancelFunc)
+		status int
+		kind   string
+		tokens int64
+	}{
+		{"上游断开", dropMidStream, func(t *testing.T, resp *Response, _ context.CancelFunc) {
+			got, err := io.ReadAll(resp.Body)
+			if !strings.Contains(string(got), "from a") {
+				t.Fatalf("断开前的内容应照常给出：%q", got)
+			}
+			if re := StreamFailure(err); re == nil || re.Status != http.StatusBadGateway || re.Code != "UNAVAILABLE" {
+				t.Fatalf("上游中途断开应补 502 错误事件，实际 %v → %+v", err, re)
+			}
+		}, http.StatusBadGateway, KindTransport, 8},
+		{"客户端取消", stallStream, func(t *testing.T, resp *Response, cancel context.CancelFunc) {
+			buf := make([]byte, 1<<10)
+			if n, err := resp.Body.Read(buf); err != nil || !strings.Contains(string(buf[:n]), "from a") {
+				t.Fatalf("第一帧：%q %v", buf[:n], err)
+			}
+			cancel()
+			if _, err := io.ReadAll(resp.Body); StreamFailure(err) != nil {
+				t.Fatalf("客户端断开不应补错误事件：%v", err)
+			}
+		}, StatusClientClosed, KindCanceled, 0},
+		{"转发失败后不再读", http.StatusOK, func(t *testing.T, resp *Response, _ context.CancelFunc) {
+			buf := make([]byte, 1<<10)
+			if _, err := resp.Body.Read(buf); err != nil {
+				t.Fatal(err)
+			}
+		}, StatusClientClosed, KindCanceled, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, "a")
+			e.up.script["a"] = []int{tc.script}
+			ctx, cancel := context.WithCancel(logx.WithRequestID(context.Background(), "r-cut"))
+			defer cancel()
+			resp, err := e.relay.Generate(ctx, Request{Model: "m1", Body: body, Stream: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.read(t, resp, cancel)
+			resp.Close()
+
+			rec, d := e.usageByRequest("r-cut")
+			if rec.StatusCode != tc.status || rec.TotalTokens != tc.tokens || d.Error == nil || d.Error.Kind != tc.kind ||
+				len(d.Attempts) != 1 || d.Attempts[0].Result != tc.kind {
+				t.Fatalf("用量应记 %d %s、%d 个 Token：status %d tokens %d detail %+v", tc.status, tc.kind, tc.tokens, rec.StatusCode, rec.TotalTokens, d)
+			}
+			if cds := e.relay.Cooldowns()[e.ids["a"]]; len(cds) > 0 {
+				t.Fatalf("不应冷却账号：%+v", cds)
+			}
+		})
 	}
 }
 

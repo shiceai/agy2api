@@ -322,3 +322,61 @@ func TestStreamErrorFrameSendsErrorEvent(t *testing.T) {
 		t.Fatalf("stream: %d %q", resp.StatusCode, body)
 	}
 }
+
+// 上游在流式中途断开连接：各接口的客户端都在流里收到错误事件，不是拿到悄悄截断的回复；用量记 502 transport。
+func TestStreamDropSendsErrorEvent(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1internal:streamGenerateContent", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}}` + "\n\n"))
+		w.(http.Flusher).Flush()
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	})
+	mux.Handle("/", mockupstream.Handler())
+	svc, st := newTestServiceWith(t, mux)
+	srv := httptest.NewServer(svc.Router())
+	defer srv.Close()
+	secret := importAndKey(t, srv)["x-goog-api-key"]
+
+	cases := []struct{ name, path, header, body, want string }{
+		{"Gemini", "/v1beta/models/gemini-3-pro-high:streamGenerateContent?alt=sse", "x-goog-api-key",
+			`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, `"status":"UNAVAILABLE"`},
+		{"Anthropic", "/v1/messages", "x-api-key",
+			`{"model":"gemini-3-pro-high","max_tokens":100,"stream":true,"messages":[{"role":"user","content":"hi"}]}`, "event: error"},
+		{"OpenAI Chat", "/v1/chat/completions", "Authorization",
+			`{"model":"gemini-3-pro-high","stream":true,"messages":[{"role":"user","content":"hi"}]}`, `"error"`},
+		{"OpenAI Responses", "/v1/responses", "Authorization",
+			`{"model":"gemini-3-pro-high","stream":true,"input":"hi"}`, "response.failed"},
+	}
+	for _, tc := range cases {
+		v := secret
+		if tc.header == "Authorization" {
+			v = "Bearer " + secret
+		}
+		resp := doReq(t, srv, http.MethodPost, tc.path, map[string]string{tc.header: v}, tc.body)
+		body := readBody(resp)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(body, "partial") || !strings.Contains(body, tc.want) ||
+			!strings.Contains(body, "upstream connection lost mid-stream") {
+			t.Errorf("%s：应在流里收到错误事件，实际 %d %q", tc.name, resp.StatusCode, body)
+		}
+	}
+
+	for i := 0; ; i++ {
+		recs, _ := st.RecentUsage(context.Background(), 10)
+		if len(recs) < len(cases) && i < 100 {
+			time.Sleep(30 * time.Millisecond)
+			continue
+		}
+		if len(recs) != len(cases) {
+			t.Fatalf("应有 %d 条用量，实际 %d 条", len(cases), len(recs))
+		}
+		for _, r := range recs {
+			if r.StatusCode != http.StatusBadGateway || !strings.Contains(string(r.Detail), `"kind":"transport"`) {
+				t.Errorf("%s 的用量应记 502 transport：%d %s", r.Protocol, r.StatusCode, r.Detail)
+			}
+		}
+		break
+	}
+}

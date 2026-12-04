@@ -127,12 +127,22 @@ func (r *Response) StreamError() *StreamError {
 	return r.stream.streamError()
 }
 
-// StreamUsage 在流式响应读取结束后返回累计用量（非流式返回 nil）。
+// StreamUsage 在流式响应读取结束后返回累计用量（非流式返回 nil）。没读到结尾时是最后一个带用量的帧报的数。
 func (r *Response) StreamUsage() *Usage {
 	if r.stream == nil {
 		return nil
 	}
 	return r.stream.usage()
+}
+
+// StreamIncomplete 报告流式响应是否没读到结尾就结束了，err 是读上游遇到的错误（连接中途断开、请求被取消等），
+// 调用方自己停止读取时为 nil。正常读完、上游推来错误帧（见 StreamError）和非流式都不算。
+// 要在读取结束后、和读取同一个协程里调用。
+func (r *Response) StreamIncomplete() (bool, error) {
+	if r.stream == nil || r.stream.streamError() != nil || errors.Is(r.stream.err, io.EOF) {
+		return false, nil
+	}
+	return true, r.stream.err
 }
 
 // NotSentError 表示生成请求没发到上游就失败了：连不上代理或上游、TLS 握手失败或超时、发送中途断开。上游没收到完整的
