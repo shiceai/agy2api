@@ -39,6 +39,8 @@ type ProbeResult struct {
 	// CooldownMs、Disabled 是这次检测失败引起的冷却和停用（停用原因），和正常请求一样生效。
 	CooldownMs int64  `json:"cooldown_ms,omitempty"`
 	Disabled   string `json:"disabled,omitempty"`
+	// Link 是需要验证时上游给的验证地址（在登录了这个账号的浏览器里打开），其它情况为空。
+	Link string `json:"link,omitempty"`
 }
 
 // Probe 用指定账号发一条测试消息（非流式），req.Model 是账号目录里的模型 ID，req.ClientIP、UserAgent 是管理端
@@ -116,6 +118,9 @@ func (r *Relay) probe(ctx context.Context, lease *pool.Lease, req Request, tr *t
 	r.recordFailure(ctx, req, tr, c, ue)
 	res.CooldownMs = cooldown.Milliseconds()
 	res.Kind, res.Message, res.Disabled = string(ue.Kind), ue.Message, d.disable
+	if ue.Kind == antigravity.KindValidationRequired {
+		res.Link = ue.Link
+	}
 	return res
 }
 

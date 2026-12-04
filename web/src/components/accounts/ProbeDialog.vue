@@ -125,6 +125,12 @@ async function enable() {
         <p v-if="result.message" class="wrap-anywhere">{{ result.message }}</p>
         <p v-if="result.disabled">已停用账号：{{ result.disabled }}</p>
         <p v-else-if="result.cooldown_ms">已进入冷却，{{ fmtSpan(result.cooldown_ms) }}后恢复</p>
+        <!-- 需要验证：上游给了验证地址，要在登录了这个账号的浏览器里打开，验证完再检测 -->
+        <div v-if="result.link" class="flex flex-wrap items-center gap-2 pt-1">
+          <span>在登录了这个账号的浏览器里完成验证后再检测。</span>
+          <!-- 警告框里的链接默认是红字带下划线（AlertDescription 的 [&_a]:underline 优先级更高，要用 !），这里要普通按钮的样子 -->
+          <Button size="xs" variant="outline" as="a" :href="result.link" target="_blank" rel="noopener noreferrer" class="text-foreground no-underline!">去验证</Button>
+        </div>
       </AlertDescription>
     </Alert>
 

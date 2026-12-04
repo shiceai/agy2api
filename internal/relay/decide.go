@@ -20,6 +20,9 @@ const (
 	ReasonInvalidGrant = "refresh token 已失效（invalid_grant）"
 	// ReasonLocationUnsupported：上游按出口 IP 判定地区不受支持，换绑代理后手动启用。
 	ReasonLocationUnsupported = "出口地区不受上游支持（User location is not supported）"
+	// ReasonValidationRequired：封禁的账号再检测时上游改回"需要验证"（申诉后常见），在浏览器里完成验证后再检测启用。
+	// 正常请求遇到需要验证只冷却那个模型、不停用，只有检测封禁会把原因改成它。
+	ReasonValidationRequired = "需要验证（VALIDATION_REQUIRED）"
 )
 
 // action 是对一次上游失败的处理方式。

@@ -354,7 +354,8 @@ export interface AccountStats {
   // cost_nanos 是最终由这个账号完成的请求的费用合计（十亿分之一美元），一条都没算过时为 null。
   cost_nanos: number | null
 }
-// ProbeResult 是一次账号检测的结果：kind 是失败分类，cooldown_ms、disabled 是这次检测引起的冷却和停用原因。
+// ProbeResult 是一次账号检测的结果：kind 是失败分类，cooldown_ms、disabled 是这次检测引起的冷却和停用原因，
+// link 是需要验证时的验证地址。
 export interface ProbeResult {
   ok: boolean
   model: string
@@ -365,16 +366,19 @@ export interface ProbeResult {
   latency_ms: number
   cooldown_ms?: number
   disabled?: string
+  link?: string
 }
-// RecheckResult 是检测一个封禁账号的结果：unbanned 已解封并启用，banned 仍被封禁，failed 没检测成（message 是原因）。
+// RecheckResult 是检测一个封禁或需要验证的账号的结果：unbanned 已恢复并启用，banned 仍被封禁，verify 需要验证
+// （link 是验证地址，账号保持停用），failed 没检测成（message 是原因）。
 export interface RecheckResult {
   id: number
   email: string
-  result: 'unbanned' | 'banned' | 'failed'
+  result: 'unbanned' | 'banned' | 'verify' | 'failed'
   model?: string
   status?: number
   kind?: string
   message?: string
+  link?: string
 }
 // OAuthStart 是一次 Google 登录的授权链接，expires_at 是过期时间（Unix 毫秒）。
 export interface OAuthStart {

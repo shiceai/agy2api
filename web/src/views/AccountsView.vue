@@ -307,16 +307,21 @@ async function remove(a: Account) {
   if (ok) act(a, '删除', () => api.del(`/api/admin/accounts/${a.id}`))
 }
 
-// --- 检测封禁账号是否解封（申诉通过后用） ---
+// --- 检测封禁账号是否恢复（申诉通过后用） ---
 
-// 因条款封禁停用的账号（原因带 TOS_VIOLATION，和状态徽章的"已封禁"一致）；有这样的账号时顶栏才出"检测封禁"。
-const banned = computed(() => accounts.value.filter((a) => a.status !== 'enabled' && a.disabled_reason?.includes('TOS_VIOLATION')))
+// 因条款封禁停用的账号（原因带 TOS_VIOLATION），和检测后上游改回需要验证的账号（VALIDATION_REQUIRED，验证完再检测
+// 就能启用），和状态徽章的"已封禁""需要验证"一致；有这样的账号时顶栏才出"检测封禁"。
+const banned = computed(() =>
+  accounts.value.filter((a) => a.status !== 'enabled' && /TOS_VIOLATION|VALIDATION_REQUIRED/.test(a.disabled_reason ?? '')),
+)
 const rechecking = ref(false)
+// openLink 在新标签页打开上游给的验证地址（要在登录了这个账号的浏览器里打开）。
+const openLink = (url: string) => window.open(url, '_blank', 'noopener,noreferrer')
 async function recheckBanned() {
   const n = banned.value.length
   const ok = await confirm({
-    title: `检测 ${n} 个封禁账号是否解封？`,
-    description: '每个账号用 gemini-3.5-flash-lite 发一条 "Hi"，会记进用量、消耗少量额度；能正常调用的自动启用。',
+    title: `检测 ${n} 个账号是否恢复？`,
+    description: '封禁或需要验证的账号各用 gemini-3.5-flash-lite 发一条 "Hi"，会记进用量、消耗少量额度；能正常调用的自动启用。',
     confirmText: '检测',
   })
   if (!ok) return
@@ -325,14 +330,26 @@ async function recheckBanned() {
     const { results } = await api.post<{ results: RecheckResult[] }>('/api/admin/accounts/recheck-banned')
     const unbanned = results.filter((r) => r.result === 'unbanned').length
     const still = results.filter((r) => r.result === 'banned').length
+    const verify = results.filter((r) => r.result === 'verify')
     const failed = results.filter((r) => r.result === 'failed')
-    const parts = [unbanned && `${unbanned} 个已解封并启用`, still && `${still} 个仍被封禁`, failed.length && `${failed.length} 个没检测成`].filter(Boolean)
-    // 没检测成的逐个列出原因（最多 5 个），同批量同步
-    const lines = failed.slice(0, 5).map((r) => `${r.email}：${r.message || r.kind || '未知原因'}`)
+    const parts = [
+      unbanned && `${unbanned} 个已恢复并启用`,
+      verify.length && `${verify.length} 个需要验证`,
+      still && `${still} 个仍被封禁`,
+      failed.length && `${failed.length} 个没检测成`,
+    ].filter(Boolean)
+    // 需要验证的、没检测成的逐个列出（各最多 5 个），同批量同步
+    const lines = verify.slice(0, 5).map((r) => `${r.email}：需要验证`)
+    if (verify.length > 5) lines.push(`另有 ${verify.length - 5} 个需要验证`)
+    if (verify.length) lines.push(verify.length === 1 ? '在登录了这个账号的浏览器里完成验证后再检测' : '在各账号的"检测"里打开验证链接，完成验证后再检测')
+    lines.push(...failed.slice(0, 5).map((r) => `${r.email}：${r.message || r.kind || '未知原因'}`))
     if (failed.length > 5) lines.push(`另有 ${failed.length - 5} 个没检测成`)
-    const options: ExternalToast = failed.length ? { description: lines.join('\n'), duration: 12000, classes: { description: 'whitespace-pre-line' } } : {}
+    const options: ExternalToast = lines.length ? { description: lines.join('\n'), duration: 12000, classes: { description: 'whitespace-pre-line' } } : {}
+    // 只有一个需要验证的账号时直接给验证链接
+    const link = verify.length === 1 ? verify[0].link : undefined
+    if (link) Object.assign(options, { action: { label: '去验证', onClick: () => openLink(link) }, duration: 20000 })
     const title = `检测封禁账号：${parts.join('，') || '没有封禁账号'}`
-    if (failed.length) toast.warning(title, options)
+    if (failed.length || verify.length) toast.warning(title, options)
     else if (unbanned) toast.success(title)
     else toast.info(title)
     await load()
@@ -448,7 +465,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
       <!-- 显示列只对表格有用：和表格同一个容器查询，卡片布局时不显示 -->
       <div class="hidden @min-[68rem]/main:block"><ColumnSettings v-model="columns" :defs="columnDefs" /></div>
       <!-- 分组、标签：手机上顶栏放不下，只显示图标 -->
-      <!-- 检测封禁：只在有被封禁的账号时出现，手机上只显示图标 -->
+      <!-- 检测封禁：只在有封禁或需要验证的账号时出现，手机上只显示图标 -->
       <Button v-if="banned.length" variant="outline" size="sm" class="max-sm:px-2" :disabled="rechecking" @click="recheckBanned">
         <RefreshCw v-if="rechecking" class="animate-spin" /><ShieldCheck v-else /><span class="max-sm:sr-only">检测封禁</span>
       </Button>

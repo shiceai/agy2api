@@ -937,16 +937,26 @@ on('POST', '/accounts/(\\d+)/test', async (m, _q, b): Promise<ProbeResult> => {
   await sleep(latency)
   return { ok: true, model: String(b.model || resolve('gemini-3.8-flash', 'low')), status: 200, reply: '你好！这是演示站的模拟回复，没有真的调用上游。', latency_ms: latency }
 })
-// 检测封禁账号：演示站不调上游，第一个算已解封并启用，其余仍被封禁。
+// 检测封禁账号：演示站不调上游。需要验证的算已验证、恢复并启用；封禁的第一个算已解封并启用，第二个改成需要验证，
+// 其余仍被封禁。
+const demoVerifyLink = 'https://accounts.google.com/'
 on('POST', '/accounts/recheck-banned', async () => {
-  const banned = accounts.filter((a) => a.status !== 'enabled' && a.disabled_reason?.includes('TOS_VIOLATION'))
+  const banned = accounts.filter((a) => a.status !== 'enabled' && /TOS_VIOLATION|VALIDATION_REQUIRED/.test(a.disabled_reason ?? ''))
   await sleep(between(900, 1800))
-  const results = banned.map((a, i) => {
-    if (i === 0) {
+  let tos = 0
+  const results = banned.map((a) => {
+    const base = { id: a.id, email: a.email, model: 'gemini-3.5-flash-lite' }
+    const n = a.disabled_reason?.includes('VALIDATION_REQUIRED') ? -1 : tos++
+    if (n <= 0) {
       a.status = 'enabled'
       a.disabled_reason = ''
+      return { ...base, result: 'unbanned', status: 200 }
     }
-    return { id: a.id, email: a.email, result: i === 0 ? 'unbanned' : 'banned', model: 'gemini-3.5-flash-lite', status: i === 0 ? 200 : 403 }
+    if (n === 1) {
+      a.disabled_reason = '需要验证（VALIDATION_REQUIRED）'
+      return { ...base, result: 'verify', status: 403, kind: 'validation_required', message: 'Verify your account to continue.', link: demoVerifyLink }
+    }
+    return { ...base, result: 'banned', status: 403 }
   })
   return { results }
 })
