@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shiceai/agy2api/internal/antigravity"
 	"github.com/shiceai/agy2api/internal/store"
 )
 
@@ -57,7 +58,7 @@ func TestUsageCapSkipsAccount(t *testing.T) {
 		t.Fatalf("没设上限时只计数：%+v", s[a])
 	}
 
-	f.pool.SetTokenCap(1_000_000)
+	f.pool.SetTokenCap(uniformCap(1_000_000))
 	if got := f.selectIDs("gemini-3-flash", 4); got[b] != 4 {
 		t.Fatalf("超过上限的 a 不应被选：%v", got)
 	}
@@ -83,7 +84,7 @@ func TestUsageCapAllAccounts(t *testing.T) {
 	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-3-flash")
 	b := f.addAccount("b@example.com", "p-b", "enabled", "gemini-3-flash")
 	f.reload()
-	f.pool.SetTokenCap(1_000_000)
+	f.pool.SetTokenCap(uniformCap(1_000_000))
 	now := time.Now()
 	// a 的用量记在 23 小时 50 分钟前，十分钟内滑出窗口；b 的刚记上。
 	f.pool.NoteUsage(a, 1_500_000, now.Add(-UsageWindow+10*time.Minute))
@@ -106,7 +107,7 @@ func TestUsageCapSmartScore(t *testing.T) {
 	b := f.addAccount("b@example.com", "p-b", "enabled", "gemini-3-flash")
 	f.reload()
 	f.pool.SetStrategy(StrategySmart)
-	f.pool.SetTokenCap(1_000_000)
+	f.pool.SetTokenCap(uniformCap(1_000_000))
 	f.pool.NoteUsage(a, 800_000, time.Now())
 	if got := f.selectIDs("gemini-3-flash", 4); got[b] != 4 {
 		t.Fatalf("用量多的 a 应少选：%v", got)
@@ -136,5 +137,35 @@ func TestLoadUsage(t *testing.T) {
 	s := f.pool.UsageStatus(time.Now())
 	if len(s) != 1 || s[a].Tokens != 500 {
 		t.Fatalf("应只补算 a 最近 24 小时的 500：%+v", s)
+	}
+}
+
+func uniformCap(n int64) TierTokenCap { return TierTokenCap{Free: n, Pro: n, Ultra: n} }
+
+// 上限按账号的套餐档次取：同样的用量，Free 账号到了上限、Pro 没到；认不出档次的按 Pro，某一档为 0 时不限。
+func TestUsageCapByTier(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	ids := map[string]int64{}
+	for name, s := range map[string]antigravity.Subscription{
+		"free":  {PaidTier: "Antigravity Starter Quota", PaidTierID: "free-tier"},
+		"ultra": {PaidTier: "Google AI Ultra", PaidTierID: "g1-ultra-tier"},
+	} {
+		ids[name] = f.addAccount(name+"@example.com", "p-"+name, store.StatusEnabled, "m")
+		if err := f.store.SetAccountSubscription(ctx, ids[name], antigravity.MarshalSubscription(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids["unknown"] = f.addAccount("unknown@example.com", "p-unknown", store.StatusEnabled, "m")
+	f.reload()
+	f.pool.SetTokenCap(TierTokenCap{Free: 1_000_000, Pro: 3_000_000})
+	for _, id := range ids {
+		f.pool.NoteUsage(id, 2_000_000, time.Now())
+	}
+	s := f.pool.UsageStatus(time.Now())
+	for name, capped := range map[string]bool{"free": true, "unknown": false, "ultra": false} {
+		if got := !s[ids[name]].CappedUntil.IsZero(); got != capped {
+			t.Errorf("%s 账号用了 2M，是否达到上限应为 %v，实际 %v", name, capped, got)
+		}
 	}
 }

@@ -128,7 +128,7 @@ func (p *Pool) smartScore(c candidate, now time.Time) float64 {
 	if rem, ok := p.QuotaLeft(c.account, c.model, now); ok {
 		quota, known = min(max(rem, 0), 1), true
 	}
-	if left, ok := p.usageLeftLocked(c.account.ID, now); ok && (!known || left < quota) {
+	if left, ok := p.usageLeftLocked(c.account, now); ok && (!known || left < quota) {
 		quota = left
 	}
 	healthy, latency := 1.0, 1.0

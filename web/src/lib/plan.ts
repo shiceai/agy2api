@@ -1,5 +1,5 @@
 // 账号套餐的显示名称：账号页的套餐标签、详情、概览的账号区共用。
-import type { Subscription, Tier, TierConcurrency } from '@/api/client'
+import type { Subscription, Tier, TierConcurrency, TierTokenCap } from '@/api/client'
 
 // planShort 是套餐简称：Google AI Pro 写 Pro、Google AI Ultra 写 Ultra，免费账号（付费档位是 Antigravity Starter
 // Quota，或没有付费档）写 Free；认不出的写原名，没有时为"—"。降档另外标出（见 PlanBadge），这里不管。
@@ -19,7 +19,8 @@ export function tierLabel(tier: Tier | undefined): 'Free' | 'Pro' | 'Ultra' {
   return tier === 'free' ? 'Free' : tier === 'ultra' ? 'Ultra' : 'Pro'
 }
 
-// tierDefault 返回账号没单独设置时按套餐档次的默认并发上限，认不出档次的按 Pro（和后端 pool.TierConcurrency.For 一致）。
-export function tierDefault(defaults: TierConcurrency, tier: Tier | undefined): number {
+// tierDefault 返回按套餐档次设置的值（默认并发上限、单号用量上限）里账号所在档次的那个，认不出档次的按 Pro
+// （和后端 pool.TierConcurrency.For、pool.TierTokenCap.For 一致）。
+export function tierDefault(defaults: TierConcurrency | TierTokenCap, tier: Tier | undefined): number {
   return tier === 'free' ? defaults.free : tier === 'ultra' ? defaults.ultra : defaults.pro
 }

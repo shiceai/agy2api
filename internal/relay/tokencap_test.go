@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shiceai/agy2api/internal/logx"
+	"github.com/shiceai/agy2api/internal/pool"
 )
 
 // 单号用量上限：上游调用完成后计入账号最近 24 小时的用量；达到上限的账号不再选，都达到时回 429（Retry-After 是最早
@@ -15,7 +16,7 @@ import (
 func TestTokenCap(t *testing.T) {
 	e := newEnv(t, "a", "b")
 	p := e.relay.Policy()
-	p.TokenCap24h = 100_000
+	p.TokenCap = pool.TierTokenCap{Free: 100_000, Pro: 100_000, Ultra: 100_000}
 	e.relay.SetPolicy(p)
 
 	status, _, rt, err := e.generate("m1", false)

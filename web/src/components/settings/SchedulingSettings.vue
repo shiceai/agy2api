@@ -43,8 +43,10 @@ interface Form {
   stickyMin: number
   tosPause: boolean
   tosHours: number
-  // tokenCap 是单号 24 小时 token 上限的输入（5M、500K 或纯数字），空串表示不限。
-  tokenCap: string
+  // capFree、capPro、capUltra 是按套餐档次的单号 24 小时 token 上限的输入（5M、500K 或纯数字），空串表示这一档不限。
+  capFree: string
+  capPro: string
+  capUltra: string
 }
 const MIN = 60
 const QUOTA_DEFAULT_MIN = 15
@@ -111,7 +113,9 @@ function toForm(s: Scheduling): Form {
     stickyMin: s.sticky_ttl / MIN,
     tosPause: s.tos_pause,
     tosHours: s.tos_pause_hours,
-    tokenCap: exactTokens(s.token_cap_24h),
+    capFree: exactTokens(s.token_cap_free),
+    capPro: exactTokens(s.token_cap_pro),
+    capUltra: exactTokens(s.token_cap_ultra),
   }
 }
 function toApi(f: Form): Scheduling {
@@ -143,7 +147,9 @@ function toApi(f: Form): Scheduling {
     weekly_quota: f.weekly,
     tos_pause: f.tosPause,
     tos_pause_hours: r(f.tosHours),
-    token_cap_24h: parseTokens(f.tokenCap) ?? NaN,
+    token_cap_free: parseTokens(f.capFree) ?? NaN,
+    token_cap_pro: parseTokens(f.capPro) ?? NaN,
+    token_cap_ultra: parseTokens(f.capUltra) ?? NaN,
   }
 }
 
@@ -159,6 +165,11 @@ const isDefault = computed(() => !!form.value && !!defaults.value && JSON.string
 
 function inRange(v: number, lo: number, hi: number) {
   return Number.isFinite(v) && v >= lo && v <= hi
+}
+// capOK：单号用量上限的输入能解析，且为空（不限）或在取值范围里。
+function capOK(s: string) {
+  const v = parseTokens(s)
+  return v === 0 || (v !== null && inRange(v, TOKEN_CAP_MIN, TOKEN_CAP_MAX))
 }
 // 和服务端的取值范围一致，先在界面上提示。
 const problem = computed(() => {
@@ -181,8 +192,7 @@ const problem = computed(() => {
     [inRange(f.validation, 0, 1440), '需要验证的冷却应在 0～1440 分钟'],
     [inRange(f.modelForbidden, 0, 1440), '无权使用模型的冷却应在 0～1440 分钟'],
     [inRange(f.tosHours, 1, 72), '封禁后暂停时长应在 1～72 小时'],
-    [parseTokens(f.tokenCap) !== null, '单号用量上限的格式不对，可写 5M、500K 或数字'],
-    [!parseTokens(f.tokenCap) || inRange(parseTokens(f.tokenCap)!, TOKEN_CAP_MIN, TOKEN_CAP_MAX), '单号用量上限应在 100K～10B，留空表示不限'],
+    [[f.capFree, f.capPro, f.capUltra].every(capOK), '单号用量上限可写 5M、500K 或数字，在 100K～10B 之间，留空表示不限'],
   ]
   return checks.find(([ok]) => !ok)?.[1] ?? ''
 })
@@ -336,16 +346,33 @@ function restoreDefaults() {
         </SettingRow>
       </SettingCard>
 
-      <SettingCard title="单号用量">
+      <SettingCard title="单号用量" description="每个账号 24 小时最多用多少 Token，达到后换号">
         <template #info>
           <p>按每个账号最近 24 小时用掉的 token 算（输入含缓存，输出含思考），每 5 分钟一格滚动累计；失败但上游报了用量的请求也算。</p>
+          <p>上限按账号的套餐取，和并发上限一样：降档的账号按 Free，还没查到套餐的按 Pro。可写 5M、500K 或数字，留空表示这一档不限。</p>
+          <p>
+            默认值参考实际的封号情况：被封的 Pro 账号封前每天大多用 1000 万以上（最多 4400 万），一直正常的 Free 账号 24 小时最多用过 190 万。
+            Ultra 没有数据，按默认并发的比例取 Pro 的两倍。不保证低于上限就不会被封。
+          </p>
           <p>达到上限的账号先不选，绑在它上面的对话也换号。账号都达到上限时返回 429，Retry-After 是最早有账号降回上限以下的时间。</p>
           <p>只在选号时判断，进行中的请求会做完，所以账号可能略超上限。智能选号把离上限的余量算进剩余额度，让各账号的用量一起涨。</p>
           <p>用量在内存里统计，启动时从用量记录补算最近 24 小时，重启和在线升级不清零。账号页的"24 小时用量"列显示各账号的用量。</p>
         </template>
-        <SettingRow label="每个账号 24 小时 Token 上限" description="达到后换号，可写 5M、500K，留空不限" input-id="sched-token-cap">
+        <SettingRow label="Free 账号的上限" description="含降档的账号" input-id="sched-cap-free">
           <div class="flex items-center gap-2">
-            <Input id="sched-token-cap" v-model="form.tokenCap" placeholder="不限" class="h-8 w-20 text-right tabular-nums" />
+            <Input id="sched-cap-free" v-model="form.capFree" placeholder="不限" class="h-8 w-20 text-right tabular-nums" />
+            <span class="min-w-8 text-sm text-muted-foreground">Token</span>
+          </div>
+        </SettingRow>
+        <SettingRow label="Pro 账号的上限" description="还没查到套餐的也按它" input-id="sched-cap-pro">
+          <div class="flex items-center gap-2">
+            <Input id="sched-cap-pro" v-model="form.capPro" placeholder="不限" class="h-8 w-20 text-right tabular-nums" />
+            <span class="min-w-8 text-sm text-muted-foreground">Token</span>
+          </div>
+        </SettingRow>
+        <SettingRow label="Ultra 账号的上限" input-id="sched-cap-ultra">
+          <div class="flex items-center gap-2">
+            <Input id="sched-cap-ultra" v-model="form.capUltra" placeholder="不限" class="h-8 w-20 text-right tabular-nums" />
             <span class="min-w-8 text-sm text-muted-foreground">Token</span>
           </div>
         </SettingRow>

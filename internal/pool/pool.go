@@ -299,9 +299,9 @@ type Pool struct {
 	// 都只在内存里，重启清零；预热进度另算号龄一份取较大者，所以清零不会把老账号重新限流。
 	success  map[int64]int
 	nextFree map[int64]time.Time
-	// usage 是各账号最近 24 小时的 token 用量，tokenCap 是单号上限（0 不限），见 usagecap.go。
+	// usage 是各账号最近 24 小时的 token 用量，tokenCap 是按档次的单号上限（nil 不限），见 usagecap.go。
 	usage    map[int64]*usageLog
-	tokenCap atomic.Int64
+	tokenCap atomic.Pointer[TierTokenCap]
 }
 
 // New 构造一个空号池，使用前需调用 Reload（和 LoadCooldowns）。
@@ -583,7 +583,7 @@ func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool,
 			continue
 		}
 		// 单号用量上限：最近 24 小时的用量达到上限，降回上限以下之前不选，绑在它上面的对话也换号。
-		if until, ok := p.usageCappedLocked(c.account.ID, now); ok {
+		if until, ok := p.usageCappedLocked(c.account, now); ok {
 			if retryAt.IsZero() || until.Before(retryAt) {
 				retryAt = until
 			}
@@ -704,7 +704,7 @@ func (p *Pool) Recoverable(scope Scope, accountID int64, requested, tier string,
 	if l, ok := p.weekly(a, model, now); ok && l.Remaining <= 0 {
 		return false
 	}
-	if until, ok := p.usageCappedLocked(accountID, now); ok && until.After(limit) {
+	if until, ok := p.usageCappedLocked(a, now); ok && until.After(limit) {
 		return false
 	}
 	if threshold := math.Float64frombits(p.lowQuota.Load()); threshold > 0 {

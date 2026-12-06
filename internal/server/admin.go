@@ -224,8 +224,8 @@ func (s *Service) adminListAccounts(w http.ResponseWriter, r *http.Request) {
 		// weekly_quota 是每周额度的全局开关，账号跟随全局时显示它。
 		"quota_refresh": schedulingFromPolicy(s.relay.Policy()).QuotaRefresh,
 		"weekly_quota":  s.relay.Policy().WeeklyQuota,
-		// token_cap_24h 是单号 24 小时 token 上限（0 为不限），账号的 24 小时用量和它对照显示。
-		"token_cap_24h": s.relay.Policy().TokenCap24h,
+		// token_caps 是按套餐档次的单号 24 小时 token 上限（free、pro、ultra，0 为不限），账号的 24 小时用量和它所在档次的对照显示。
+		"token_caps": s.relay.Policy().TokenCap,
 	})
 }
 
@@ -594,11 +594,11 @@ func (s *Service) adminLive(w http.ResponseWriter, r *http.Request) {
 		"in_flight": inflight,
 		"total":     total,
 		"warmup":    warmupStateViews(s.relay.WarmupStatus()),
-		// usage 是各账号最近 24 小时的 token 用量（没有用量的不在表里），token_cap_24h 是单号上限（0 为不限）。
-		"usage":         usageStateViews(s.relay.UsageStatus()),
-		"token_cap_24h": s.relay.Policy().TokenCap24h,
-		"pool_pause":    s.currentPoolPause(r.Context()),
-		"now":           time.Now().UnixMilli(),
+		// usage 是各账号最近 24 小时的 token 用量（没有用量的不在表里），token_caps 是按档次的单号上限（0 为不限）。
+		"usage":      usageStateViews(s.relay.UsageStatus()),
+		"token_caps": s.relay.Policy().TokenCap,
+		"pool_pause": s.currentPoolPause(r.Context()),
+		"now":        time.Now().UnixMilli(),
 	})
 }
 

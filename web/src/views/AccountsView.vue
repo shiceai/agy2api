@@ -15,6 +15,7 @@ import {
   type Proxy,
   type RecheckResult,
   type TierConcurrency,
+  type TierTokenCap,
   type UsageState,
   type WarmupState,
 } from '@/api/client'
@@ -106,16 +107,18 @@ function warmupOf(a: Account): WarmupState | undefined {
 function limitOf(a: Account): number {
   return warmupOf(a)?.limit ?? (a.max_concurrency || defaultFor(a))
 }
-// 账号最近 24 小时的用量和单号上限（设置页 → 账号调度 → 单号用量，0 为不限）：/live 取到后以它为准，还没取到时用列表里带的。
-const listTokenCap = ref(0)
+// 账号最近 24 小时的用量和按套餐档次的单号上限（设置页 → 账号调度 → 单号用量，0 为不限）：/live 取到后以它为准，
+// 还没取到时用列表里带的。capOf 是账号所在档次的上限，认不出档次的按 Pro。
+const listTokenCaps = ref<TierTokenCap>({ free: 0, pro: 0, ultra: 0 })
 function usageOf(a: Account): UsageState | undefined {
   return live.loaded.value ? live.usage.value[String(a.id)] : a.usage
 }
-const tokenCap = computed(() => (live.loaded.value ? live.tokenCap.value : listTokenCap.value))
-// 用量那一格的文字："1.2M / 5M"，没设上限时只有用量。
+const tokenCaps = computed(() => (live.loaded.value ? live.tokenCaps.value : listTokenCaps.value))
+const capOf = (a: Account) => tierDefault(tokenCaps.value, a.subscription?.tier)
+// 用量那一格的文字："1.2M / 5M"，这一档不限时只有用量。
 function usageText(a: Account): string {
   const used = fmtTokens(usageOf(a)?.tokens ?? 0)
-  return tokenCap.value ? `${used} / ${fmtCompact(tokenCap.value)}` : used
+  return capOf(a) ? `${used} / ${fmtCompact(capOf(a))}` : used
 }
 // 避让阈值（百分比，设置页 → 账号调度 → 额度），额度弹窗里标出低于它的窗口。
 const lowQuota = ref(0)
@@ -268,7 +271,7 @@ async function load() {
     lowQuota.value = res.low_quota ?? 0
     quotaRefresh.value = res.quota_refresh ?? 0
     weeklyQuota.value = !!res.weekly_quota
-    listTokenCap.value = res.token_cap_24h ?? 0
+    listTokenCaps.value = res.token_caps ?? { free: 0, pro: 0, ultra: 0 }
     loadError.value = ''
     // 已经不存在的账号（被删除）从勾选里去掉。
     const ids = new Set(accounts.value.map((a) => a.id))
@@ -569,7 +572,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
           <div :class="['flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground', dimmed(a)]">
             <StatusBadge v-if="a.status === 'enabled'" :enabled="true" />
             <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
-            <UsageCapBadge v-if="usageOf(a)" :usage="usageOf(a)!" :cap="tokenCap" />
+            <UsageCapBadge v-if="usageOf(a)" :usage="usageOf(a)!" :cap="capOf(a)" />
             <CooldownBadge :account="a" />
             <span class="inline-flex min-w-0 items-center gap-0.5"><span v-if="a.group_id" class="shrink-0">分组</span><AccountGroupPicker :account="a" :groups="groups" @changed="load" /></span>
             <button v-if="a.models?.length" type="button" :class="emailLink" @click="modelsOf = a">{{ modelCount(a.models) }} 个模型</button>
@@ -698,14 +701,14 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
               <!-- 24 小时用量：用量 / 单号上限（没设上限时只有用量）；没有用量时灰色，上限始终灰色 -->
               <TableCell v-else-if="key === 'usage'" class="text-center whitespace-nowrap tabular-nums" :class="dimmed(a)">
                 <span :class="usageOf(a)?.tokens ? undefined : 'text-muted-foreground'">{{ fmtTokens(usageOf(a)?.tokens ?? 0) }}</span>
-                <span v-if="tokenCap" class="text-muted-foreground">&nbsp;/&nbsp;{{ fmtCompact(tokenCap) }}</span>
+                <span v-if="capOf(a)" class="text-muted-foreground">&nbsp;/&nbsp;{{ fmtCompact(capOf(a)) }}</span>
               </TableCell>
               <!-- 状态：启用/停用，预热中、用量达到上限、冷却中时附加徽章。多个徽章竖着叠放（额度列本来就是两行），不把表格撑宽 -->
               <TableCell v-else-if="key === 'status'">
                 <div class="flex flex-col items-center gap-1">
                   <StatusBadge :enabled="a.status === 'enabled'" :reason="a.disabled_reason" />
                   <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
-                  <UsageCapBadge v-if="usageOf(a)" :usage="usageOf(a)!" :cap="tokenCap" />
+                  <UsageCapBadge v-if="usageOf(a)" :usage="usageOf(a)!" :cap="capOf(a)" />
                   <CooldownBadge :account="a" />
                 </div>
               </TableCell>
