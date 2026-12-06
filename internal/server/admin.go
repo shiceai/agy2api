@@ -35,7 +35,9 @@ type accountView struct {
 	// InFlight 是该账号此刻进行中的生成请求数（实时并发占用），取视图时的快照；/live 接口可轮询刷新。
 	InFlight int `json:"in_flight"`
 	// Warmup 是新号预热的情况（进度、压低后的并发上限、请求间隔），只在预热开启且还没预热完时有；/live 接口可轮询刷新。
-	Warmup     *warmupStateView        `json:"warmup,omitempty"`
+	Warmup *warmupStateView `json:"warmup,omitempty"`
+	// Usage 是最近 24 小时的 token 用量和是否达到单号上限，没有用量时省略；/live 接口可轮询刷新。
+	Usage      *usageStateView         `json:"usage,omitempty"`
 	Cooldowns  []cooldownView          `json:"cooldowns"`
 	ModelCount int                     `json:"model_count"`
 	Models     []antigravity.ModelInfo `json:"models"`
@@ -72,18 +74,35 @@ type accountProxyView struct {
 	Status string `json:"status"`
 }
 
+// usageStateView 是账号最近 24 小时的 token 用量；CappedUntil 不为 0 时表示已达到单号上限，是降回上限以下的时刻
+// （Unix 毫秒），在那之前不选这个账号。
+type usageStateView struct {
+	Tokens      int64 `json:"tokens"`
+	CappedUntil int64 `json:"capped_until,omitempty"`
+}
+
+// usageStateViews 把号池的单号用量转成接口形态（账号 ID → 用量），没有用量的账号不在表里。
+func usageStateViews(states map[int64]pool.UsageState) map[int64]usageStateView {
+	out := make(map[int64]usageStateView, len(states))
+	for id, u := range states {
+		out[id] = usageStateView{Tokens: u.Tokens, CappedUntil: unixMilli(u.CappedUntil)}
+	}
+	return out
+}
+
 // accountSnapshot 是构造账号视图用的运行状态和代理，列表接口只取一次。
 type accountSnapshot struct {
 	cooldowns map[int64][]pool.CooldownInfo
 	paused    map[int64]time.Time
 	inflight  map[int64]int
 	warmup    map[int64]pool.WarmupState
+	usage     map[int64]pool.UsageState
 	proxies   map[int64]*store.Proxy
 }
 
 func (s *Service) accountSnapshot(ctx context.Context) accountSnapshot {
 	snap := accountSnapshot{cooldowns: s.relay.Cooldowns(), paused: s.relay.Paused(), inflight: s.relay.InFlight(),
-		warmup: s.relay.WarmupStatus(), proxies: map[int64]*store.Proxy{}}
+		warmup: s.relay.WarmupStatus(), usage: s.relay.UsageStatus(), proxies: map[int64]*store.Proxy{}}
 	proxies, err := s.store.ListProxies(ctx, s.enc)
 	if err != nil {
 		slog.ErrorContext(ctx, "读取代理失败，账号视图里不显示代理", "err", err)
@@ -132,6 +151,10 @@ func (s *Service) toAccountViewWith(a *store.Account, snap accountSnapshot) acco
 	if w, ok := snap.warmup[a.ID]; ok {
 		warm = toWarmupStateView(w)
 	}
+	var usage *usageStateView
+	if u, ok := snap.usage[a.ID]; ok {
+		usage = &usageStateView{Tokens: u.Tokens, CappedUntil: unixMilli(u.CappedUntil)}
+	}
 	return accountView{
 		ID:                a.ID,
 		Email:             a.Email,
@@ -145,6 +168,7 @@ func (s *Service) toAccountViewWith(a *store.Account, snap accountSnapshot) acco
 		MaxConcurrency:    a.MaxConcurrency,
 		InFlight:          snap.inflight[a.ID],
 		Warmup:            warm,
+		Usage:             usage,
 		Cooldowns:         cds,
 		ModelCount:        len(models),
 		Models:            models,
@@ -200,6 +224,8 @@ func (s *Service) adminListAccounts(w http.ResponseWriter, r *http.Request) {
 		// weekly_quota 是每周额度的全局开关，账号跟随全局时显示它。
 		"quota_refresh": schedulingFromPolicy(s.relay.Policy()).QuotaRefresh,
 		"weekly_quota":  s.relay.Policy().WeeklyQuota,
+		// token_cap_24h 是单号 24 小时 token 上限（0 为不限），账号的 24 小时用量和它对照显示。
+		"token_cap_24h": s.relay.Policy().TokenCap24h,
 	})
 }
 
@@ -565,11 +591,14 @@ func (s *Service) adminLive(w http.ResponseWriter, r *http.Request) {
 		total += n
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"in_flight":  inflight,
-		"total":      total,
-		"warmup":     warmupStateViews(s.relay.WarmupStatus()),
-		"pool_pause": s.currentPoolPause(r.Context()),
-		"now":        time.Now().UnixMilli(),
+		"in_flight": inflight,
+		"total":     total,
+		"warmup":    warmupStateViews(s.relay.WarmupStatus()),
+		// usage 是各账号最近 24 小时的 token 用量（没有用量的不在表里），token_cap_24h 是单号上限（0 为不限）。
+		"usage":         usageStateViews(s.relay.UsageStatus()),
+		"token_cap_24h": s.relay.Policy().TokenCap24h,
+		"pool_pause":    s.currentPoolPause(r.Context()),
+		"now":           time.Now().UnixMilli(),
 	})
 }
 

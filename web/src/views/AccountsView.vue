@@ -15,10 +15,12 @@ import {
   type Proxy,
   type RecheckResult,
   type TierConcurrency,
+  type UsageState,
   type WarmupState,
 } from '@/api/client'
 import { tierDefault } from '@/lib/plan'
-import { fmtAgo } from '@/lib/utils'
+import { fmtAgo, fmtTokens } from '@/lib/utils'
+import { fmtCompact } from '@/lib/keys'
 import { allTags, fetchGroups, hasTag } from '@/lib/groups'
 import { modelCount, modelOptions, resolvable } from '@/lib/models'
 import { stickyActionCell, stickyActionHead, useColumnPrefs, type ColumnDef } from '@/lib/columns'
@@ -40,6 +42,7 @@ import PageActions from '@/components/PageActions.vue'
 import PoolPauseAlert from '@/components/PoolPauseAlert.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import WarmupBadge from '@/components/WarmupBadge.vue'
+import UsageCapBadge from '@/components/UsageCapBadge.vue'
 import IconAction from '@/components/IconAction.vue'
 import PlanBadge from '@/components/PlanBadge.vue'
 import QuotaSummary from '@/components/QuotaSummary.vue'
@@ -81,6 +84,7 @@ const columnDefs: ColumnDef[] = [
   { key: 'client', label: '客户端', defaultVisible: false },
   { key: 'models', label: '模型', defaultVisible: true },
   { key: 'concurrency', label: '并发', defaultVisible: true },
+  { key: 'usage', label: '24 小时用量', defaultVisible: true },
   { key: 'proxy', label: '代理', defaultVisible: true },
   { key: 'synced', label: '最近同步', defaultVisible: true },
 ]
@@ -101,6 +105,17 @@ function warmupOf(a: Account): WarmupState | undefined {
 // 账号此刻生效的并发上限：预热中是压低后的上限。
 function limitOf(a: Account): number {
   return warmupOf(a)?.limit ?? (a.max_concurrency || defaultFor(a))
+}
+// 账号最近 24 小时的用量和单号上限（设置页 → 账号调度 → 单号用量，0 为不限）：/live 取到后以它为准，还没取到时用列表里带的。
+const listTokenCap = ref(0)
+function usageOf(a: Account): UsageState | undefined {
+  return live.loaded.value ? live.usage.value[String(a.id)] : a.usage
+}
+const tokenCap = computed(() => (live.loaded.value ? live.tokenCap.value : listTokenCap.value))
+// 用量那一格的文字："1.2M / 5M"，没设上限时只有用量。
+function usageText(a: Account): string {
+  const used = fmtTokens(usageOf(a)?.tokens ?? 0)
+  return tokenCap.value ? `${used} / ${fmtCompact(tokenCap.value)}` : used
 }
 // 避让阈值（百分比，设置页 → 账号调度 → 额度），额度弹窗里标出低于它的窗口。
 const lowQuota = ref(0)
@@ -253,6 +268,7 @@ async function load() {
     lowQuota.value = res.low_quota ?? 0
     quotaRefresh.value = res.quota_refresh ?? 0
     weeklyQuota.value = !!res.weekly_quota
+    listTokenCap.value = res.token_cap_24h ?? 0
     loadError.value = ''
     // 已经不存在的账号（被删除）从勾选里去掉。
     const ids = new Set(accounts.value.map((a) => a.id))
@@ -463,7 +479,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
   <div class="space-y-6">
     <PageActions>
       <!-- 显示列只对表格有用：和表格同一个容器查询，卡片布局时不显示 -->
-      <div class="hidden @min-[68rem]/main:block"><ColumnSettings v-model="columns" :defs="columnDefs" /></div>
+      <div class="hidden @min-[79rem]/main:block"><ColumnSettings v-model="columns" :defs="columnDefs" /></div>
       <!-- 分组、标签：手机上顶栏放不下，只显示图标 -->
       <!-- 检测封禁：只在有封禁或需要验证的账号时出现，手机上只显示图标 -->
       <Button v-if="banned.length" variant="outline" size="sm" class="max-sm:px-2" :disabled="rechecking" @click="recheckBanned">
@@ -531,8 +547,8 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     </div>
 
     <!-- 内容区放不下默认列时：卡片列表。按内容区宽度（容器查询）切换，侧边栏收起展开都准；
-         默认列实测约需 67rem，阈值 68rem（改默认列时重新量） -->
-    <div v-if="showList" class="divide-y overflow-hidden rounded-lg border @min-[68rem]/main:hidden">
+         默认列实测约需 78rem（按开发库的数据），阈值 79rem（改默认列时重新量） -->
+    <div v-if="showList" class="divide-y overflow-hidden rounded-lg border @min-[79rem]/main:hidden">
       <div v-for="a in pageItems" :key="a.id" :class="['flex items-start gap-3 p-4', selected.has(a.id) && 'bg-muted/50']">
         <Checkbox
           :model-value="selected.has(a.id)"
@@ -553,6 +569,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
           <div :class="['flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground', dimmed(a)]">
             <StatusBadge v-if="a.status === 'enabled'" :enabled="true" />
             <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
+            <UsageCapBadge v-if="usageOf(a)" :usage="usageOf(a)!" :cap="tokenCap" />
             <CooldownBadge :account="a" />
             <span class="inline-flex min-w-0 items-center gap-0.5"><span v-if="a.group_id" class="shrink-0">分组</span><AccountGroupPicker :account="a" :groups="groups" @changed="load" /></span>
             <button v-if="a.models?.length" type="button" :class="emailLink" @click="modelsOf = a">{{ modelCount(a.models) }} 个模型</button>
@@ -572,6 +589,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                 &nbsp;/&nbsp;{{ warmupOf(a) ? limitOf(a) : a.max_concurrency || `${defaultFor(a)}（默认）` }}
               </AccountConcurrencyPicker>
             </span>
+            <span class="tabular-nums">24 小时 <span :class="usageOf(a)?.tokens ? 'text-foreground' : undefined">{{ usageText(a) }}</span></span>
             <span>{{ a.synced_at ? `同步于 ${fmtAgo(a.synced_at)}` : '未同步' }}</span>
             <span class="inline-flex min-w-0 items-center gap-0.5"><span class="shrink-0">代理</span><AccountProxyPicker :account="a" :proxies="proxies" @changed="load" /></span>
           </div>
@@ -602,7 +620,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     </div>
 
     <!-- 内容区放得下默认列时：表格。列可在"显示列"里设置，开得多放不下时横向滚动，操作列固定在最右 -->
-    <div v-if="showList" class="hidden overflow-x-auto rounded-lg border @min-[68rem]/main:block">
+    <div v-if="showList" class="hidden overflow-x-auto rounded-lg border @min-[79rem]/main:block">
       <Table>
         <TableHeader>
           <TableRow>
@@ -627,6 +645,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
               <TableHead v-else-if="key === 'client'">客户端</TableHead>
               <TableHead v-else-if="key === 'models'" class="text-center">模型</TableHead>
               <TableHead v-else-if="key === 'concurrency'" class="text-center">并发</TableHead>
+              <TableHead v-else-if="key === 'usage'" class="text-center">24 小时用量</TableHead>
               <TableHead v-else-if="key === 'status'" class="text-center">状态</TableHead>
               <TableHead v-else-if="key === 'proxy'" class="text-center">代理</TableHead>
               <TableHead v-else-if="key === 'synced'" class="text-center">最近同步</TableHead>
@@ -676,11 +695,17 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                   @changed="load"
                 />
               </TableCell>
-              <!-- 状态：启用/停用，预热中、冷却中时附加徽章。多个徽章竖着叠放（额度列本来就是两行），不把表格撑宽 -->
+              <!-- 24 小时用量：用量 / 单号上限（没设上限时只有用量）；没有用量时灰色，上限始终灰色 -->
+              <TableCell v-else-if="key === 'usage'" class="text-center whitespace-nowrap tabular-nums" :class="dimmed(a)">
+                <span :class="usageOf(a)?.tokens ? undefined : 'text-muted-foreground'">{{ fmtTokens(usageOf(a)?.tokens ?? 0) }}</span>
+                <span v-if="tokenCap" class="text-muted-foreground">&nbsp;/&nbsp;{{ fmtCompact(tokenCap) }}</span>
+              </TableCell>
+              <!-- 状态：启用/停用，预热中、用量达到上限、冷却中时附加徽章。多个徽章竖着叠放（额度列本来就是两行），不把表格撑宽 -->
               <TableCell v-else-if="key === 'status'">
                 <div class="flex flex-col items-center gap-1">
                   <StatusBadge :enabled="a.status === 'enabled'" :reason="a.disabled_reason" />
                   <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
+                  <UsageCapBadge v-if="usageOf(a)" :usage="usageOf(a)!" :cap="tokenCap" />
                   <CooldownBadge :account="a" />
                 </div>
               </TableCell>
@@ -716,7 +741,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
     <!-- 有勾选时顶栏换成选择栏。卡片列表没有表头勾选框，"全选"只在卡片布局显示（顶栏也是 @container/main，同一个切换点）；
          手机上操作按钮只显示图标（文字留给读屏），一行放得下 -->
     <SelectionBar :count="selected.size" @clear="clearSelection">
-      <Button v-if="allChecked !== true" variant="ghost" size="sm" class="@min-[68rem]/main:hidden" :disabled="!!batchBusy" @click="checkAll(true)">
+      <Button v-if="allChecked !== true" variant="ghost" size="sm" class="@min-[79rem]/main:hidden" :disabled="!!batchBusy" @click="checkAll(true)">
         全选
       </Button>
       <Button variant="ghost" size="sm" class="max-sm:px-2" :disabled="!!batchBusy" @click="batch('enable')">

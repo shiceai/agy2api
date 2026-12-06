@@ -9,7 +9,7 @@ import (
 // 选号方式：会话粘性的优先账号接不了或没有时，从能用的账号（已排除冷却、并发已满、额度避让的）里怎么选。
 const (
 	StrategyRoundRobin = "round_robin" // 轮询：按顺序轮流
-	StrategySmart      = "smart"       // 智能：按负载、剩余额度、近期失败率、首字延迟打分，分数接近的轮流
+	StrategySmart      = "smart"       // 智能：按负载、剩余额度（含单号用量上限的余量）、近期失败率、首字延迟打分，分数接近的轮流
 	StrategyResetFirst = "reset_first" // 重置优先：先用这个模型额度最快重置的账号
 )
 
@@ -121,11 +121,15 @@ func (p *Pool) load(a *Account) float64 {
 	return min(float64(p.inflight[a.ID])/float64(limit), 1)
 }
 
-// smartScore 是智能选号的分数，越高越好。调用方持有 p.mu。
+// smartScore 是智能选号的分数，越高越好。剩余额度取上游额度和单号用量上限的余量中较低的（设了上限时），
+// 让各账号的用量一起涨。调用方持有 p.mu。
 func (p *Pool) smartScore(c candidate, now time.Time) float64 {
-	quota := unknownQuotaScore
+	quota, known := unknownQuotaScore, false
 	if rem, ok := p.QuotaLeft(c.account, c.model, now); ok {
-		quota = min(max(rem, 0), 1)
+		quota, known = min(max(rem, 0), 1), true
+	}
+	if left, ok := p.usageLeftLocked(c.account.ID, now); ok && (!known || left < quota) {
+		quota = left
 	}
 	healthy, latency := 1.0, 1.0
 	if h := p.health[c.account.ID]; h != nil {

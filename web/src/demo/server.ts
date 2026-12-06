@@ -61,6 +61,7 @@ import type {
   UsageAttempt,
   UsageLog,
   UsageRecord,
+  UsageState,
   Warmup,
   WarmupResponse,
   WarmupState,
@@ -424,6 +425,7 @@ const schedulingDefaults: Scheduling = {
   validation_cooldown: 600, model_forbidden_cooldown: 300, quota_refresh: 900, low_quota: 10, stream_idle: 120,
   require_proxy: false, strategy: 'round_robin', sticky: true, sticky_mode: 'strict', sticky_ttl: 3600, weekly_quota: false,
   tos_pause: false, tos_pause_hours: 6,
+  token_cap_24h: 0,
 }
 let scheduling: Scheduling = { ...schedulingDefaults }
 // 按套餐档次的默认并发上限，和服务端一样认不出档次的按 Pro。
@@ -463,11 +465,27 @@ type DemoClass = 'disabled' | 'unsynced' | 'paused' | 'cooling' | 'warming' | 'a
 function demoClass(a: DemoAccount, now: number): DemoClass {
   if (a.status !== 'enabled') return 'disabled'
   if (!a.project_id) return 'unsynced'
-  if (a.proxy_paused_until > now || proxyById(a.proxy_id)?.status === 'disabled' || (scheduling.require_proxy && !a.proxy_id)) return 'paused'
+  if (a.proxy_paused_until > now || proxyById(a.proxy_id)?.status === 'disabled' || (scheduling.require_proxy && !a.proxy_id) || demoUsage(a.id, now)?.capped_until) return 'paused'
   if (a.cooldowns.some((c) => c.until > now)) return 'cooling'
   return demoWarmup(a, now) ? 'warming' : 'available'
 }
 const demoStates: Record<DemoClass, AccountState> = { disabled: 'pending', unsynced: 'pending', paused: 'paused', cooling: 'cooling', warming: 'ok', available: 'ok' }
+
+// demoUsage 同服务端的单号用量：账号最近 24 小时用量记录的 token 之和；设了上限且达到时，capped_until 是按记录时间
+// 逐条滑出窗口、降回上限以下的时刻（服务端按 5 分钟一格，这里按条，差别不影响演示）。没有用量时返回 undefined。
+function demoUsage(id: number, now: number): UsageState | undefined {
+  const recs = usage.filter((r) => r.account_id === id && r.created_at > now - DAY && r.total_tokens > 0).sort((x, y) => x.created_at - y.created_at)
+  const tokens = recs.reduce((s, r) => s + r.total_tokens, 0)
+  if (!tokens) return undefined
+  const cap = scheduling.token_cap_24h
+  if (!cap || tokens < cap) return { tokens }
+  let left = tokens
+  for (const r of recs) {
+    left -= r.total_tokens
+    if (left < cap) return { tokens, capped_until: r.created_at + DAY }
+  }
+  return { tokens }
+}
 
 function accountView(a: DemoAccount): Account {
   const p = proxyById(a.proxy_id)
@@ -476,6 +494,7 @@ function accountView(a: DemoAccount): Account {
   const { proxy_id: _, ...rest } = a
   return {
     ...rest, cooldowns, model_count: a.models.length, in_flight: live.in_flight[String(a.id)] ?? 0, warmup: demoWarmup(a, now),
+    usage: demoUsage(a.id, now),
     state: demoStates[demoClass(a, now)],
     weekly_quota_on: a.weekly_quota === 'on' || (a.weekly_quota === '' && scheduling.weekly_quota),
     proxy: p ? { id: p.id, name: p.name, egress_ip: p.egress_ip, egress_country: p.egress_country, check_error: p.check_error, status: p.status } : null,
@@ -556,13 +575,17 @@ function demoWarmup(a: DemoAccount, now: number): WarmupState | undefined {
 }
 
 // 实时并发：每次读取时在 0～2 之间轻微变化，看起来像有流量在跑；预热中的账号带上预热情况。
-const live: Live = { in_flight: {}, total: 0, warmup: {}, pool_pause: null, now: start }
+const live: Live = { in_flight: {}, total: 0, warmup: {}, usage: {}, token_cap_24h: 0, pool_pause: null, now: start }
 function tickLive(): Live {
   const now = Date.now()
   live.in_flight = {}
   live.warmup = {}
+  live.usage = {}
+  live.token_cap_24h = scheduling.token_cap_24h
   for (const a of accounts) {
     if (a.status !== 'enabled') continue
+    const u = demoUsage(a.id, now)
+    if (u) live.usage[String(a.id)] = u
     // 预热情况和号池一样不看代理：代理停用只是暂停调度，预热进度照算
     const w = demoWarmup(a, now)
     if (w) live.warmup[String(a.id)] = w
@@ -572,7 +595,7 @@ function tickLive(): Live {
   }
   live.total = Object.values(live.in_flight).reduce((s, n) => s + n, 0)
   live.now = now
-  return { ...live, in_flight: { ...live.in_flight }, warmup: { ...live.warmup } }
+  return { ...live, in_flight: { ...live.in_flight }, warmup: { ...live.warmup }, usage: { ...live.usage } }
 }
 tickLive()
 
@@ -900,6 +923,7 @@ on('GET', '/live', () => tickLive())
 on('GET', '/accounts', (): AccountList => ({
   accounts: accounts.map(accountView), concurrency_defaults: concurrencyDefaults(), low_quota: scheduling.low_quota,
   quota_refresh: scheduling.quota_refresh, weekly_quota: scheduling.weekly_quota,
+  token_cap_24h: scheduling.token_cap_24h,
 }))
 on('POST', '/accounts/(\\d+)/(enable|disable)', (m) => {
   const a = findAccount(Number(m[1]))

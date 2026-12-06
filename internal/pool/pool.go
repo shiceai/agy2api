@@ -36,12 +36,14 @@ type UnavailableError struct {
 	RetryAt time.Time
 	// Busy 表示至少有一个账号是因为并发已满被跳过的，等一等可能就有空位。
 	Busy bool
+	// Capped 是因为最近 24 小时的用量达到单号上限而跳过的账号数（见 usagecap.go）。
+	Capped int
 	// preferBusy 表示要等的是优先账号的名额（严格粘性），别的账号可能有空位：等不到时改为临时借别的账号。
 	preferBusy bool
 }
 
 func (e *UnavailableError) Error() string {
-	return fmt.Sprintf("pool: no available account (retry at %s, busy %v)", e.RetryAt.Format(time.RFC3339), e.Busy)
+	return fmt.Sprintf("pool: no available account (retry at %s, busy %v, capped %d)", e.RetryAt.Format(time.RFC3339), e.Busy, e.Capped)
 }
 
 // Is 让 errors.Is(err, ErrNoAccount) 成立。
@@ -297,6 +299,9 @@ type Pool struct {
 	// 都只在内存里，重启清零；预热进度另算号龄一份取较大者，所以清零不会把老账号重新限流。
 	success  map[int64]int
 	nextFree map[int64]time.Time
+	// usage 是各账号最近 24 小时的 token 用量，tokenCap 是单号上限（0 不限），见 usagecap.go。
+	usage    map[int64]*usageLog
+	tokenCap atomic.Int64
 }
 
 // New 构造一个空号池，使用前需调用 Reload（和 LoadCooldowns）。
@@ -312,6 +317,7 @@ func New(st *store.Store, enc store.Encryptor) *Pool {
 		health:    map[int64]*health{},
 		success:   map[int64]int{},
 		nextFree:  map[int64]time.Time{},
+		usage:     map[int64]*usageLog{},
 	}
 	defaults := DefaultConcurrency
 	p.defaultLimit.Store(&defaults)
@@ -440,6 +446,7 @@ const (
 	AffinityCooldown    = "cooldown"    // 这个模型在冷却
 	AffinityBusy        = "busy"        // 并发已满（不等它，直接换号）
 	AffinityLowQuota    = "low_quota"   // 这个模型剩余额度低于避让阈值，而别的账号充足
+	AffinityUsageCap    = "usage_cap"   // 最近 24 小时的用量达到单号上限
 )
 
 // Select 为请求的模型在 scope 里选一个可用账号，占用它的一个并发名额；不等待。
@@ -532,6 +539,7 @@ func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool,
 	defer p.mu.Unlock()
 	var retryAt time.Time
 	busy := false
+	capped := 0
 	var preferBusy *candidate // 优先账号只是并发已满时是它
 	// affinity 是优先账号的结果，先假定它不在号池里或不支持这个模型，下面逐项判断。
 	affinity := ""
@@ -574,6 +582,15 @@ func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool,
 			note(c.account.ID, AffinityCooldown)
 			continue
 		}
+		// 单号用量上限：最近 24 小时的用量达到上限，降回上限以下之前不选，绑在它上面的对话也换号。
+		if until, ok := p.usageCappedLocked(c.account.ID, now); ok {
+			if retryAt.IsZero() || until.Before(retryAt) {
+				retryAt = until
+			}
+			capped++
+			note(c.account.ID, AffinityUsageCap)
+			continue
+		}
 		limit := p.Limit(c.account)
 		if wc := p.warmupCfg(); wc != nil {
 			// 请求节奏：距上次发起不足最小间隔，暂不可用，等到 nextFree。
@@ -606,11 +623,11 @@ func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool,
 	// 严格粘性：优先账号只是并发已满就等它，额度低于避让阈值的不等（空出来也会先避开它）。
 	if waitPrefer && preferBusy != nil {
 		if rem, ok := p.QuotaLeft(preferBusy.account, preferBusy.model, now); threshold <= 0 || !ok || rem >= threshold {
-			return nil, p.freed, &UnavailableError{RetryAt: retryAt, Busy: true, preferBusy: true}
+			return nil, p.freed, &UnavailableError{RetryAt: retryAt, Busy: true, Capped: capped, preferBusy: true}
 		}
 	}
 	if len(candidates) == 0 {
-		return nil, p.freed, &UnavailableError{RetryAt: retryAt, Busy: busy}
+		return nil, p.freed, &UnavailableError{RetryAt: retryAt, Busy: busy, Capped: capped}
 	}
 	// 额度避让：先排除这个模型剩余额度低于阈值的账号；都低时不避让。没有额度信息的视为正常。
 	// 开了每周额度的账号按 5 小时和每周额度的较低值算。
@@ -656,8 +673,8 @@ func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool,
 // HoldWindow 是会话粘性临时借号时保留原绑定的上限：原账号在这段时间内能恢复，就只是临时借号、不改绑。
 const HoldWindow = 5 * time.Minute
 
-// Recoverable 报告账号能否在 within 内重新接这个模型的请求：还在号池里、能调度、目录里有这个模型，冷却和代理暂停
-// 在 within 内结束，每周额度没用完，额度不低于避让阈值。并发已满不影响（名额很快会释放）。会话粘性换号后据此
+// Recoverable 报告账号能否在 within 内重新接这个模型的请求：还在号池里、能调度、目录里有这个模型，冷却、代理暂停和
+// 单号用量超限在 within 内结束，每周额度没用完，额度不低于避让阈值。并发已满不影响（名额很快会释放）。会话粘性换号后据此
 // 决定临时借号（保留原绑定）还是改绑。不在 scope 里的账号（改了分组）不能再用，返回 false。
 func (p *Pool) Recoverable(scope Scope, accountID int64, requested, tier string, within time.Duration) bool {
 	var a *Account
@@ -685,6 +702,9 @@ func (p *Pool) Recoverable(scope Scope, accountID int64, requested, tier string,
 		return false
 	}
 	if l, ok := p.weekly(a, model, now); ok && l.Remaining <= 0 {
+		return false
+	}
+	if until, ok := p.usageCappedLocked(accountID, now); ok && until.After(limit) {
 		return false
 	}
 	if threshold := math.Float64frombits(p.lowQuota.Load()); threshold > 0 {

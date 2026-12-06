@@ -254,6 +254,8 @@ export interface Account {
   in_flight: number
   // 新号预热的情况，只在预热开启且还没预热完时有；要实时刷新用 /api/admin/live。
   warmup?: WarmupState
+  // 最近 24 小时的 token 用量，没有用量时缺省；要实时刷新用 /api/admin/live。
+  usage?: UsageState
   cooldowns: Cooldown[]
   model_count: number
   models: ModelInfo[]
@@ -322,6 +324,8 @@ export interface AccountList {
   // 后台刷新额度的间隔（秒，0 为不刷新），用来提示额度可能已过期；weekly_quota 是每周额度的全局开关。
   quota_refresh: number
   weekly_quota: boolean
+  // 单号 24 小时 token 上限，0 为不限。
+  token_cap_24h: number
 }
 // ImportResult 是导入或 Google 登录添加账号的结果：created 为 false 表示邮箱已存在、换上了新凭据；
 // reenabled 表示账号之前因 refresh token 失效被停用，这次重新启用了。
@@ -639,13 +643,20 @@ export interface Overview {
 }
 // Live 是 /api/admin/live 的实时并发：in_flight 是账号 ID（字符串键）→ 进行中请求数，total 是总数，
 // warmup 是还在新号预热的账号（账号 ID → 预热情况，预热关闭时为空），pool_pause 是生效中的封禁后全池暂停（没有时为 null），
-// now 是服务器时间（Unix 毫秒）。
+// now 是服务器时间（Unix 毫秒）。usage 是各账号最近 24 小时的 token 用量（没有用量的不在表里），token_cap_24h 是单号上限（0 为不限）。
 export interface Live {
   in_flight: Record<string, number>
   total: number
   warmup?: Record<string, WarmupState>
+  usage?: Record<string, UsageState>
+  token_cap_24h?: number
   pool_pause?: PoolPause | null
   now: number
+}
+// UsageState 是账号最近 24 小时的 token 用量；capped_until 是达到单号上限后降回上限以下的时刻（Unix 毫秒），没达到时缺省。
+export interface UsageState {
+  tokens: number
+  capped_until?: number
 }
 // PoolPause 是封禁后的全池暂停：有账号因条款封禁被停用后整个号池暂停到 until，期间请求返回 503。
 // account 是触发暂停的账号（名称，没有名称时是邮箱）。
@@ -713,6 +724,8 @@ export interface Scheduling {
   // tos_pause 是封禁保护：账号被条款封禁后整个号池暂停 tos_pause_hours 小时（1～72）。
   tos_pause: boolean
   tos_pause_hours: number
+  // token_cap_24h 是单号 24 小时 token 上限：账号最近 24 小时的用量达到它后不再选，0 为不限。
+  token_cap_24h: number
 }
 export type StickyMode = 'off' | 'preferred' | 'strict'
 export type Strategy = 'round_robin' | 'smart' | 'reset_first'

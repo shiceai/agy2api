@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage, type Scheduling, type SchedulingResponse, type StickyMode, type Strategy } from '@/api/client'
 import { Switch } from '@/components/ui/switch'
+import { Input } from '@/components/ui/input'
 import SegmentedControl from '@/components/SegmentedControl.vue'
 import SettingGrid from './SettingGrid.vue'
 import SettingCard from './SettingCard.vue'
@@ -10,6 +11,7 @@ import SettingRow from './SettingRow.vue'
 import UnitInput from './UnitInput.vue'
 import UnsavedBar from './UnsavedBar.vue'
 import { toastError } from '@/lib/toast'
+import { parseTokens } from '@/lib/keys'
 import { Button } from '@/components/ui/button'
 
 // 表单按界面上的单位存：提前量、两种 403 冷却和额度刷新间隔以分钟显示，其余以秒；接口统一用秒。
@@ -41,10 +43,23 @@ interface Form {
   stickyMin: number
   tosPause: boolean
   tosHours: number
+  // tokenCap 是单号 24 小时 token 上限的输入（5M、500K 或纯数字），空串表示不限。
+  tokenCap: string
 }
 const MIN = 60
 const QUOTA_DEFAULT_MIN = 15
 const IDLE_DEFAULT_SECS = 120
+// 单号 24 小时 token 上限的取值范围，和服务端一致。
+const TOKEN_CAP_MIN = 100_000
+const TOKEN_CAP_MAX = 10_000_000_000
+
+// exactTokens 把 token 数写成能原样解析回来的短写法：整除百万写 M、整除千写 K，否则写数字。
+function exactTokens(n: number): string {
+  if (!n) return ''
+  if (n % 1e6 === 0) return `${n / 1e6}M`
+  if (n % 1e3 === 0) return `${n / 1e3}K`
+  return String(n)
+}
 
 // 选号方式、会话粘性的选项和各自的一行说明。
 const strategyOptions: { value: Strategy; label: string }[] = [
@@ -96,6 +111,7 @@ function toForm(s: Scheduling): Form {
     stickyMin: s.sticky_ttl / MIN,
     tosPause: s.tos_pause,
     tosHours: s.tos_pause_hours,
+    tokenCap: exactTokens(s.token_cap_24h),
   }
 }
 function toApi(f: Form): Scheduling {
@@ -127,6 +143,7 @@ function toApi(f: Form): Scheduling {
     weekly_quota: f.weekly,
     tos_pause: f.tosPause,
     tos_pause_hours: r(f.tosHours),
+    token_cap_24h: parseTokens(f.tokenCap) ?? NaN,
   }
 }
 
@@ -164,6 +181,8 @@ const problem = computed(() => {
     [inRange(f.validation, 0, 1440), '需要验证的冷却应在 0～1440 分钟'],
     [inRange(f.modelForbidden, 0, 1440), '无权使用模型的冷却应在 0～1440 分钟'],
     [inRange(f.tosHours, 1, 72), '封禁后暂停时长应在 1～72 小时'],
+    [parseTokens(f.tokenCap) !== null, '单号用量上限的格式不对，可写 5M、500K 或数字'],
+    [!parseTokens(f.tokenCap) || inRange(parseTokens(f.tokenCap)!, TOKEN_CAP_MIN, TOKEN_CAP_MAX), '单号用量上限应在 100K～10B，留空表示不限'],
   ]
   return checks.find(([ok]) => !ok)?.[1] ?? ''
 })
@@ -207,7 +226,7 @@ function restoreDefaults() {
 }
 </script>
 
-<!-- 设置页"账号调度"标签：选号（选号方式、会话粘性）、令牌刷新、并发、代理、流式、额度、重试与冷却、封禁保护。 -->
+<!-- 设置页"账号调度"标签：选号（选号方式、会话粘性）、令牌刷新、并发、代理、流式、额度、单号用量、重试与冷却、封禁保护。 -->
 <template>
   <div v-if="form" class="space-y-6">
     <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
@@ -215,7 +234,7 @@ function restoreDefaults() {
     <SettingGrid>
       <SettingCard title="选号">
         <template #info>
-          <p>先排除冷却中、并发已满的账号，额度低于避让阈值的先不选。同一对话优先用绑定的账号，没有或它接不了时按选号方式选。</p>
+          <p>先排除冷却中、并发已满、24 小时用量达到上限的账号，额度低于避让阈值的先不选。同一对话优先用绑定的账号，没有或它接不了时按选号方式选。</p>
           <p>轮询：能用的账号按顺序轮流。</p>
           <p>智能：按负载、这个模型的剩余额度、近期失败率和流式首字延迟打分，分数接近的轮流用。失败率和延迟只在内存里统计，重启后清零。</p>
           <p>重置优先：先用这个模型额度最快重置的账号，没用过的额度窗口排在后面；开了每周额度的账号也看每周额度的重置时间。</p>
@@ -314,6 +333,21 @@ function restoreDefaults() {
         </SettingRow>
         <SettingRow label="拉取每周额度" description="选号时也看每周额度；官方抓包里没有这个请求" input-id="sched-weekly">
           <Switch id="sched-weekly" v-model="form.weekly" />
+        </SettingRow>
+      </SettingCard>
+
+      <SettingCard title="单号用量">
+        <template #info>
+          <p>按每个账号最近 24 小时用掉的 token 算（输入含缓存，输出含思考），每 5 分钟一格滚动累计；失败但上游报了用量的请求也算。</p>
+          <p>达到上限的账号先不选，绑在它上面的对话也换号。账号都达到上限时返回 429，Retry-After 是最早有账号降回上限以下的时间。</p>
+          <p>只在选号时判断，进行中的请求会做完，所以账号可能略超上限。智能选号把离上限的余量算进剩余额度，让各账号的用量一起涨。</p>
+          <p>用量在内存里统计，启动时从用量记录补算最近 24 小时，重启和在线升级不清零。账号页的"24 小时用量"列显示各账号的用量。</p>
+        </template>
+        <SettingRow label="每个账号 24 小时 Token 上限" description="达到后换号，可写 5M、500K，留空不限" input-id="sched-token-cap">
+          <div class="flex items-center gap-2">
+            <Input id="sched-token-cap" v-model="form.tokenCap" placeholder="不限" class="h-8 w-20 text-right tabular-nums" />
+            <span class="min-w-8 text-sm text-muted-foreground">Token</span>
+          </div>
         </SettingRow>
       </SettingCard>
 

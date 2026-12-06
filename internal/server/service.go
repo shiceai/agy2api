@@ -146,6 +146,9 @@ func NewService(ctx context.Context, cfg config.Config, st *store.Store, enc *cr
 	if err := svc.relay.LoadCooldowns(ctx); err != nil {
 		return nil, err
 	}
+	if err := svc.relay.LoadUsage(ctx); err != nil {
+		return nil, err
+	}
 	if err := svc.relay.LoadPoolPause(ctx); err != nil {
 		return nil, err
 	}

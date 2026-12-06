@@ -160,6 +160,35 @@ type AccountUsageStat struct {
 	LastAt      int64 `json:"last_at"` // 最近一次请求的时间，Unix 毫秒
 }
 
+// AccountTokenBucket 是一个账号在一格时间里用掉的 token（TotalTokens 之和）。
+type AccountTokenBucket struct {
+	AccountID int64
+	Start     int64 // 这一格的起点，Unix 毫秒，从 Unix 纪元起按格长对齐
+	Tokens    int64
+}
+
+// AccountTokenBuckets 返回 since 以来各账号按 bucketMs 分格的 token 用量，只含有用量的格子，按账号、起点升序。
+// 号池启动时据此补算单号用量（见 pool.LoadUsage）。
+func (s *Store) AccountTokenBuckets(ctx context.Context, since, bucketMs int64) ([]AccountTokenBucket, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT account_id, (created_at / ?2) * ?2 AS bucket, SUM(total_tokens)
+		FROM usage_records WHERE created_at >= ?1 AND account_id > 0 AND total_tokens > 0
+		GROUP BY account_id, bucket ORDER BY account_id, bucket`, since, bucketMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AccountTokenBucket
+	for rows.Next() {
+		var b AccountTokenBucket
+		if err := rows.Scan(&b.AccountID, &b.Start, &b.Tokens); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // UsageByAccount 返回 since 以来各账号的用量（没选到账号就失败的请求不算），按请求数降序。
 func (s *Store) UsageByAccount(ctx context.Context, since int64) ([]*AccountUsageStat, error) {
 	rows, err := s.reader.QueryContext(ctx, `

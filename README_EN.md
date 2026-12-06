@@ -51,7 +51,7 @@ APIs (Claude Code, Codex, the OpenAI SDK and others connect directly), and comes
   verified official build (kept current with official releases automatically, no gateway upgrade needed), so the upstream sees
   something closer to the official client; when it blocks Claude Code or Codex by
   their system prompt, the gateway moves the system into a user message automatically; optional new-account warmup (gradual
-  ramp-up) and request pacing (spacing out a single account's requests); optional ban protection that pauses the whole pool
+  ramp-up), request pacing (spacing out a single account's requests) and a per-account 24-hour token cap; optional ban protection that pauses the whole pool
   for a while after an account is banned for terms of service violations
 - **Egress proxies**: bind each account to a fixed egress proxy (http, https, socks5)
 - **API keys**: expiry, token limits, allowed models, allowed account groups
