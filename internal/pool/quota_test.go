@@ -100,7 +100,7 @@ func TestReconcileCooldowns(t *testing.T) {
 	quota := string(antigravity.KindQuotaExhausted)
 	f.pool.Cooldown(ctx, a, time.Now().Add(3*time.Hour), quota, "m1")        // 额度已恢复：解除
 	f.pool.Cooldown(ctx, a, time.Now().Add(3*time.Hour), quota, "m2")        // 额度仍是 0：保留
-	f.pool.Cooldown(ctx, a, time.Now().Add(72*time.Hour), quota, "m3")       // 周额度（超过 24 小时）：保留
+	f.pool.Cooldown(ctx, a, time.Now().Add(72*time.Hour), quota, "m3")       // 周额度（超过 24 小时），看不出每周窗口换新：保留
 	f.pool.Cooldown(ctx, a, time.Now().Add(3*time.Hour), "rate_limit", "m4") // 不是额度耗尽：保留
 
 	// 额度是冷却之前取的，不能据此解除。

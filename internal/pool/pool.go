@@ -78,7 +78,8 @@ var DefaultConcurrency = TierConcurrency{Free: 5, Pro: 10, Ultra: 20}
 const strikeReset = 10 * time.Minute
 
 // longCooldown：剩余超过这么久的额度耗尽冷却，是上游明确给出周额度重置时间的。单模型额度（fetchAvailableModels）
-// 在周额度没恢复时也可能显示有剩余（短窗口已重置），不能据此提前解除，否则会反复撞 429。
+// 在周额度没恢复时也可能显示有剩余（短窗口已重置），只凭它提前解除会反复撞 429；要看到每周窗口已经换新才解除
+// （上游会提前重置每周额度，见 Pool.weeklyRenewed）。
 const longCooldown = 24 * time.Hour
 
 // Account 是注册表里的账号快照：库里的账号加上解析好的模型目录。
@@ -833,8 +834,9 @@ func (p *Pool) RelaxCooldown(ctx context.Context, accountID int64, model string,
 }
 
 // ReconcileCooldowns 按当前快照里的额度，提前解除已经恢复的"额度耗尽"冷却：冷却写入后刷新过额度，
-// 该账号这个模型剩余额度大于 0，且冷却剩余不超过 longCooldown；开了每周额度的账号还要每周额度没用完
-// （5 小时额度恢复了、每周额度还是 0 时上游照样回 429）。内存和库都删。返回解除的条数。刷新额度后调用。
+// 该账号这个模型剩余额度大于 0；开了每周额度的账号还要每周额度没用完（5 小时额度恢复了、每周额度还是 0 时上游
+// 照样回 429）。冷却剩余超过 longCooldown 的（等的是每周额度）还要看到每周窗口已经换新，见 weeklyRenewed。
+// 内存和库都删。返回解除的条数。刷新额度后调用。
 func (p *Pool) ReconcileCooldowns(ctx context.Context) int {
 	now := time.Now()
 	accounts := map[int64]*Account{}
@@ -844,7 +846,7 @@ func (p *Pool) ReconcileCooldowns(ctx context.Context) int {
 	var cleared []store.Cooldown
 	p.mu.Lock()
 	for key, cd := range p.cooldowns {
-		if cd.reason != string(antigravity.KindQuotaExhausted) || cd.until.Sub(now) > longCooldown {
+		if cd.reason != string(antigravity.KindQuotaExhausted) {
 			continue
 		}
 		a := accounts[key.accountID]
@@ -857,10 +859,14 @@ func (p *Pool) ReconcileCooldowns(ctx context.Context) int {
 		if l, ok := p.weekly(a, key.model, now); ok && l.Remaining <= 0 {
 			continue
 		}
-		if rem, ok := a.remaining(key.model); ok && rem > 0 {
-			delete(p.cooldowns, key)
-			cleared = append(cleared, store.Cooldown{AccountID: key.accountID, Model: key.model})
+		if rem, ok := a.remaining(key.model); !ok || rem <= 0 {
+			continue
 		}
+		if cd.until.Sub(now) > longCooldown && !p.weeklyRenewed(a, key.model, cd, now) {
+			continue
+		}
+		delete(p.cooldowns, key)
+		cleared = append(cleared, store.Cooldown{AccountID: key.accountID, Model: key.model})
 	}
 	p.mu.Unlock()
 	if len(cleared) == 0 {
@@ -876,6 +882,30 @@ func (p *Pool) ReconcileCooldowns(ctx context.Context) int {
 		slog.ErrorContext(ctx, "删除冷却失败", "count", len(cleared), "err", err)
 	}
 	return len(cleared)
+}
+
+// renewMargin：额度窗口的重置时间比冷却截止晚这么多，才算换了新窗口。同一个窗口的重置时间和冷却截止（取自 429 的
+// 恢复时间）可能差几秒，新窗口要晚好几天（上游提前重置每周额度后，按新的一周算）。
+const renewMargin = time.Hour
+
+// weeklyRenewed 报告长冷却（剩余超过 longCooldown，等的是每周额度）等的窗口是否已经换新：冷却之后刷新到的额度窗口
+// 还有剩余，重置时间比冷却截止晚 renewMargin 以上。看两处：每周额度（开了每周额度、冷却之后拉过的；没用过的窗口
+// 上游可能不给重置时间，有剩余就算新窗口）；模型目录里的单模型额度（只有每周窗口的账号，单模型额度就是每周窗口）。
+// 两处都不能说明时不解除：5 小时窗口的重置时间不会晚于冷却截止，不会误判。调用方持有 p.mu。
+func (p *Pool) weeklyRenewed(a *Account, model string, cd cooldown, now time.Time) bool {
+	renewed := func(rem float64, reset time.Time) bool {
+		return rem > 0 && reset.After(cd.until.Add(renewMargin))
+	}
+	if l, ok := p.weekly(a, model, now); ok && time.UnixMilli(a.QuotaSummaryAt).After(cd.set) &&
+		(renewed(l.Remaining, l.Reset) || (l.Reset.IsZero() && l.Remaining > 0)) {
+		return true
+	}
+	if m, ok := a.models[model]; ok && m.RemainingFraction != nil {
+		if reset, err := time.Parse(time.RFC3339, m.ResetTime); err == nil && renewed(*m.RemainingFraction, reset) {
+			return true
+		}
+	}
+	return false
 }
 
 // Cooldowns 返回生效中的冷却，按账号分组，每组按模型排序。

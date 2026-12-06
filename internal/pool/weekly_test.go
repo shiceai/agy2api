@@ -110,3 +110,58 @@ func TestReconcileKeepsWeeklyExhausted(t *testing.T) {
 		t.Fatalf("每周额度恢复后应解除冷却：解除了 %d 条", n)
 	}
 }
+
+// 等每周额度的长冷却（剩余超过 24 小时）：上游提前重置了每周额度（冷却之后拉到的每周额度有剩余、重置时间比冷却截止
+// 晚好几天）时解除；还是同一个窗口、或每周额度是冷却之前拉的，都不解除。
+func TestReconcileLongCooldownAfterWeeklyReset(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-3-flash")
+	until := time.Now().Add(50 * time.Hour)
+	f.setWeekly(a, store.WeeklyQuotaOn, frac(1), time.Now().Add(7*24*time.Hour)) // 冷却之前拉的，不作数
+	time.Sleep(5 * time.Millisecond)
+	f.pool.Cooldown(ctx, a, until, string(antigravity.KindQuotaExhausted), "gemini-3-flash")
+	time.Sleep(5 * time.Millisecond)
+	f.setQuota(a, map[string]*float64{"gemini-3-flash": frac(1)}) // 5 小时额度恢复了
+
+	if n := f.pool.ReconcileCooldowns(ctx); n != 0 {
+		t.Fatalf("每周额度是冷却之前拉的，不应解除：解除了 %d 条", n)
+	}
+	// 同一个每周窗口还有剩余（重置时间和冷却截止差不多）：等的就是这个窗口，不解除。
+	f.setWeekly(a, store.WeeklyQuotaOn, frac(0.3), until.Add(time.Minute))
+	if n := f.pool.ReconcileCooldowns(ctx); n != 0 {
+		t.Fatalf("同一个每周窗口不应解除：解除了 %d 条", n)
+	}
+	// 每周额度提前重置：新窗口按新的一周算。
+	f.setWeekly(a, store.WeeklyQuotaOn, frac(1), time.Now().Add(7*24*time.Hour))
+	if n := f.pool.ReconcileCooldowns(ctx); n != 1 {
+		t.Fatalf("每周额度重置后应解除冷却：解除了 %d 条", n)
+	}
+}
+
+// 只有每周窗口的账号（单模型额度就是每周窗口）没开每周额度时，看模型目录里单模型额度的重置时间：比冷却截止晚好几天
+// 就解除；单模型额度是 5 小时窗口的，看不出每周额度恢复没有，不解除。
+func TestReconcileLongCooldownByModelWindow(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	a := f.addAccount("a@example.com", "p-a", "enabled", "weekly-model", "short-model")
+	until := time.Now().Add(50 * time.Hour)
+	f.pool.Cooldown(ctx, a, until, string(antigravity.KindQuotaExhausted), "weekly-model", "short-model")
+	time.Sleep(5 * time.Millisecond)
+	catalog := []antigravity.ModelInfo{
+		{ID: "weekly-model", RemainingFraction: frac(1), ResetTime: time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)},
+		{ID: "short-model", RemainingFraction: frac(1), ResetTime: time.Now().Add(4 * time.Hour).UTC().Format(time.RFC3339)},
+	}
+	if err := f.store.UpdateAccountModels(ctx, a, antigravity.MarshalModels(catalog)); err != nil {
+		t.Fatal(err)
+	}
+	f.reload()
+
+	if n := f.pool.ReconcileCooldowns(ctx); n != 1 {
+		t.Fatalf("解除了 %d 条，want 1", n)
+	}
+	left := f.pool.Cooldowns()[a]
+	if len(left) != 1 || left[0].Model != "short-model" {
+		t.Fatalf("剩下的冷却：%+v", left)
+	}
+}
