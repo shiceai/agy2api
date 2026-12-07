@@ -108,7 +108,6 @@ const affinityReasons: Record<string, string> = {
   cooldown: '原账号这个模型在冷却',
   busy: '原账号并发已满',
   low_quota: '原账号这个模型的额度低于避让阈值',
-  usage_cap: '原账号 24 小时用量达到上限',
 }
 
 // 会话粘性按什么认的对话（老记录没有，当时都按首条消息）。

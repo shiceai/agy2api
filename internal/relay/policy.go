@@ -55,9 +55,6 @@ type Policy struct {
 	// 接着被连带。默认关：没有证据表明暂停能避免连带，而暂停期间所有请求都会失败。关闭时 TOSPauseWindow 保留，供再次开启。
 	TOSPause       bool
 	TOSPauseWindow time.Duration
-	// TokenCap 是按套餐档次的单号 24 小时 token 上限：账号最近 24 小时的用量达到所在档次的上限后不再选，直到降回
-	// 上限以下（见 pool 的 usagecap.go），0 表示这一档不限。默认值见 pool.DefaultTokenCap。
-	TokenCap pool.TierTokenCap
 }
 
 // DefaultPolicy 是未配置时的设置。5xx 休息时间按小号池取得较短：一两个号的池子不能因为一次 500
@@ -82,7 +79,6 @@ func DefaultPolicy() Policy {
 		Sticky:                 StickyStrict,
 		StickyTTL:              time.Hour,
 		TOSPauseWindow:         6 * time.Hour,
-		TokenCap:               pool.DefaultTokenCap,
 	}
 }
 
@@ -97,7 +93,6 @@ func (r *Relay) SetPolicy(p Policy) {
 		r.pool.SetRequireProxy(p.RequireProxy)
 		r.pool.SetWeeklyQuota(p.WeeklyQuota)
 		r.pool.SetStrategy(p.Strategy)
-		r.pool.SetTokenCap(p.TokenCap)
 	})
 }
 

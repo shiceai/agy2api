@@ -116,12 +116,12 @@ func (r *Relay) LoadCooldowns(ctx context.Context) error {
 	return r.pool.LoadCooldowns(ctx)
 }
 
-// LoadUsage 从用量记录补算各账号最近 24 小时的用量（单号用量上限用）。启动时在接请求之前调用一次。
+// LoadUsage 从用量记录补算各账号最近 24 小时的用量（账号页显示）。启动时在接请求之前调用一次。
 func (r *Relay) LoadUsage(ctx context.Context) error {
 	return r.pool.LoadUsage(ctx)
 }
 
-// UsageStatus 返回各账号最近 24 小时的用量和是否达到单号上限（没有用量的不在表里）。
+// UsageStatus 返回各账号最近 24 小时的用量（没有用量的不在表里）。
 func (r *Relay) UsageStatus() map[int64]pool.UsageState {
 	return r.pool.UsageStatus(time.Now())
 }
@@ -1245,7 +1245,7 @@ func (r *Relay) cost(rec *store.UsageRecord) *store.UsageCost {
 	return r.prices.Cost(rec.ResolvedModel, time.UnixMilli(rec.CreatedAt), u)
 }
 
-// enqueueUsage 调用用量回调、计入账号最近 24 小时的用量（单号用量上限），再把记录交给写协程。
+// enqueueUsage 调用用量回调、计入账号最近 24 小时的用量，再把记录交给写协程。
 func (r *Relay) enqueueUsage(rec *store.UsageRecord) {
 	if r.onUsage != nil {
 		r.onUsage(rec)

@@ -3,7 +3,6 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage, type Scheduling, type SchedulingResponse, type StickyMode, type Strategy } from '@/api/client'
 import { Switch } from '@/components/ui/switch'
-import { Input } from '@/components/ui/input'
 import SegmentedControl from '@/components/SegmentedControl.vue'
 import SettingGrid from './SettingGrid.vue'
 import SettingCard from './SettingCard.vue'
@@ -11,7 +10,6 @@ import SettingRow from './SettingRow.vue'
 import UnitInput from './UnitInput.vue'
 import UnsavedBar from './UnsavedBar.vue'
 import { toastError } from '@/lib/toast'
-import { parseTokens } from '@/lib/keys'
 import { Button } from '@/components/ui/button'
 
 // 表单按界面上的单位存：提前量、两种 403 冷却和额度刷新间隔以分钟显示，其余以秒；接口统一用秒。
@@ -43,25 +41,10 @@ interface Form {
   stickyMin: number
   tosPause: boolean
   tosHours: number
-  // capFree、capPro、capUltra 是按套餐档次的单号 24 小时 token 上限的输入（5M、500K 或纯数字），空串表示这一档不限。
-  capFree: string
-  capPro: string
-  capUltra: string
 }
 const MIN = 60
 const QUOTA_DEFAULT_MIN = 15
 const IDLE_DEFAULT_SECS = 120
-// 单号 24 小时 token 上限的取值范围，和服务端一致。
-const TOKEN_CAP_MIN = 100_000
-const TOKEN_CAP_MAX = 10_000_000_000
-
-// exactTokens 把 token 数写成能原样解析回来的短写法：整除百万写 M、整除千写 K，否则写数字。
-function exactTokens(n: number): string {
-  if (!n) return ''
-  if (n % 1e6 === 0) return `${n / 1e6}M`
-  if (n % 1e3 === 0) return `${n / 1e3}K`
-  return String(n)
-}
 
 // 选号方式、会话粘性的选项和各自的一行说明。
 const strategyOptions: { value: Strategy; label: string }[] = [
@@ -113,9 +96,6 @@ function toForm(s: Scheduling): Form {
     stickyMin: s.sticky_ttl / MIN,
     tosPause: s.tos_pause,
     tosHours: s.tos_pause_hours,
-    capFree: exactTokens(s.token_cap_free),
-    capPro: exactTokens(s.token_cap_pro),
-    capUltra: exactTokens(s.token_cap_ultra),
   }
 }
 function toApi(f: Form): Scheduling {
@@ -147,9 +127,6 @@ function toApi(f: Form): Scheduling {
     weekly_quota: f.weekly,
     tos_pause: f.tosPause,
     tos_pause_hours: r(f.tosHours),
-    token_cap_free: parseTokens(f.capFree) ?? NaN,
-    token_cap_pro: parseTokens(f.capPro) ?? NaN,
-    token_cap_ultra: parseTokens(f.capUltra) ?? NaN,
   }
 }
 
@@ -165,11 +142,6 @@ const isDefault = computed(() => !!form.value && !!defaults.value && JSON.string
 
 function inRange(v: number, lo: number, hi: number) {
   return Number.isFinite(v) && v >= lo && v <= hi
-}
-// capOK：单号用量上限的输入能解析，且为空（不限）或在取值范围里。
-function capOK(s: string) {
-  const v = parseTokens(s)
-  return v === 0 || (v !== null && inRange(v, TOKEN_CAP_MIN, TOKEN_CAP_MAX))
 }
 // 和服务端的取值范围一致，先在界面上提示。
 const problem = computed(() => {
@@ -192,7 +164,6 @@ const problem = computed(() => {
     [inRange(f.validation, 0, 1440), '需要验证的冷却应在 0～1440 分钟'],
     [inRange(f.modelForbidden, 0, 1440), '无权使用模型的冷却应在 0～1440 分钟'],
     [inRange(f.tosHours, 1, 72), '封禁后暂停时长应在 1～72 小时'],
-    [[f.capFree, f.capPro, f.capUltra].every(capOK), '单号用量上限可写 5M、500K 或数字，在 100K～10B 之间，留空表示不限'],
   ]
   return checks.find(([ok]) => !ok)?.[1] ?? ''
 })
@@ -236,7 +207,7 @@ function restoreDefaults() {
 }
 </script>
 
-<!-- 设置页"账号调度"标签：选号（选号方式、会话粘性）、令牌刷新、并发、代理、流式、额度、单号用量、重试与冷却、封禁保护。 -->
+<!-- 设置页"账号调度"标签：选号（选号方式、会话粘性）、令牌刷新、并发、代理、流式、额度、重试与冷却、封禁保护。 -->
 <template>
   <div v-if="form" class="space-y-6">
     <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
@@ -244,7 +215,7 @@ function restoreDefaults() {
     <SettingGrid>
       <SettingCard title="选号">
         <template #info>
-          <p>先排除冷却中、并发已满、24 小时用量达到上限的账号，额度低于避让阈值的先不选。同一对话优先用绑定的账号，没有或它接不了时按选号方式选。</p>
+          <p>先排除冷却中、并发已满的账号，额度低于避让阈值的先不选。同一对话优先用绑定的账号，没有或它接不了时按选号方式选。</p>
           <p>轮询：能用的账号按顺序轮流。</p>
           <p>智能：按负载、这个模型的剩余额度、近期失败率和流式首字延迟打分，分数接近的轮流用。失败率和延迟只在内存里统计，重启后清零。</p>
           <p>重置优先：先用这个模型额度最快重置的账号，没用过的额度窗口排在后面；开了每周额度的账号也看每周额度的重置时间。</p>
@@ -343,38 +314,6 @@ function restoreDefaults() {
         </SettingRow>
         <SettingRow label="拉取每周额度" description="选号时也看每周额度；官方抓包里没有这个请求" input-id="sched-weekly">
           <Switch id="sched-weekly" v-model="form.weekly" />
-        </SettingRow>
-      </SettingCard>
-
-      <SettingCard title="单号用量" description="每个账号 24 小时最多用多少 Token，达到后换号">
-        <template #info>
-          <p>按每个账号最近 24 小时用掉的 token 算（输入含缓存，输出含思考），每 5 分钟一格滚动累计；失败但上游报了用量的请求也算。</p>
-          <p>上限按账号的套餐取，和并发上限一样：降档的账号按 Free，还没查到套餐的按 Pro。可写 5M、500K 或数字，留空表示这一档不限。</p>
-          <p>
-            默认值参考实际的封号情况：被封的 Pro 账号封前每天大多用 1000 万以上（最多 4400 万），一直正常的 Free 账号 24 小时最多用过 190 万。
-            Ultra 没有数据，按默认并发的比例取 Pro 的两倍。不保证低于上限就不会被封。
-          </p>
-          <p>达到上限的账号先不选，绑在它上面的对话也换号。账号都达到上限时返回 429，Retry-After 是最早有账号降回上限以下的时间。</p>
-          <p>只在选号时判断，进行中的请求会做完，所以账号可能略超上限。智能选号把离上限的余量算进剩余额度，让各账号的用量一起涨。</p>
-          <p>用量在内存里统计，启动时从用量记录补算最近 24 小时，重启和在线升级不清零。账号页的"24 小时用量"列显示各账号的用量。</p>
-        </template>
-        <SettingRow label="Free 账号的上限" description="含降档的账号" input-id="sched-cap-free">
-          <div class="flex items-center gap-2">
-            <Input id="sched-cap-free" v-model="form.capFree" placeholder="不限" class="h-8 w-20 text-right tabular-nums" />
-            <span class="min-w-8 text-sm text-muted-foreground">Token</span>
-          </div>
-        </SettingRow>
-        <SettingRow label="Pro 账号的上限" description="还没查到套餐的也按它" input-id="sched-cap-pro">
-          <div class="flex items-center gap-2">
-            <Input id="sched-cap-pro" v-model="form.capPro" placeholder="不限" class="h-8 w-20 text-right tabular-nums" />
-            <span class="min-w-8 text-sm text-muted-foreground">Token</span>
-          </div>
-        </SettingRow>
-        <SettingRow label="Ultra 账号的上限" input-id="sched-cap-ultra">
-          <div class="flex items-center gap-2">
-            <Input id="sched-cap-ultra" v-model="form.capUltra" placeholder="不限" class="h-8 w-20 text-right tabular-nums" />
-            <span class="min-w-8 text-sm text-muted-foreground">Token</span>
-          </div>
         </SettingRow>
       </SettingCard>
 

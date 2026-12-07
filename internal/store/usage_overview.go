@@ -168,7 +168,7 @@ type AccountTokenBucket struct {
 }
 
 // AccountTokenBuckets 返回 since 以来各账号按 bucketMs 分格的 token 用量，只含有用量的格子，按账号、起点升序。
-// 号池启动时据此补算单号用量（见 pool.LoadUsage）。
+// 号池启动时据此补算各账号最近 24 小时的用量（见 pool.LoadUsage）。
 func (s *Store) AccountTokenBuckets(ctx context.Context, since, bucketMs int64) ([]AccountTokenBucket, error) {
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT account_id, (created_at / ?2) * ?2 AS bucket, SUM(total_tokens)

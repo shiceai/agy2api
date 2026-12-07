@@ -228,7 +228,7 @@ type accountClass int
 const (
 	classDisabled  accountClass = iota // 停用：被封、令牌失效、手动停用
 	classUnsynced                      // 还没同步出项目
-	classPaused                        // 暂停：代理连不上或已停用，只用绑定代理的账号时没绑代理，或 24 小时用量达到单号上限
+	classPaused                        // 暂停：代理连不上或已停用，或只用绑定代理的账号时没绑代理
 	classCooling                       // 有模型在冷却（其它模型照常可用）
 	classWarming                       // 新号预热中
 	classAvailable                     // 能接请求、没有模型在冷却
@@ -255,18 +255,17 @@ func (c accountClass) state() string {
 	}
 }
 
-// classifyAccount 判断账号此刻的状态：snap 只用到冷却、代理暂停、预热和单号用量，requireProxy 是"只用绑定代理的账号"。
+// classifyAccount 判断账号此刻的状态：snap 只用到冷却、代理暂停和预热，requireProxy 是"只用绑定代理的账号"。
 // 账号页和概览共用，两处的数字对得上。
 func classifyAccount(a *store.Account, snap accountSnapshot, requireProxy bool) accountClass {
 	_, proxyPaused := snap.paused[a.ID]
 	_, warming := snap.warmup[a.ID]
-	capped := !snap.usage[a.ID].CappedUntil.IsZero()
 	switch {
 	case !a.Enabled():
 		return classDisabled
 	case a.ProjectID == "":
 		return classUnsynced
-	case proxyPaused, a.ProxyDisabled, requireProxy && a.ProxyID == 0, capped:
+	case proxyPaused, a.ProxyDisabled, requireProxy && a.ProxyID == 0:
 		return classPaused
 	case len(snap.cooldowns[a.ID]) > 0:
 		return classCooling
@@ -280,7 +279,7 @@ func classifyAccount(a *store.Account, snap accountSnapshot, requireProxy bool) 
 // poolStatus 统计号池里各状态的账号数和并发上限之和，只读内存。
 func (s *Service) poolStatus(accounts []*store.Account, inflight map[int64]int) poolView {
 	policy := s.relay.Policy()
-	snap := accountSnapshot{cooldowns: s.relay.Cooldowns(), paused: s.relay.Paused(), warmup: s.relay.WarmupStatus(), usage: s.relay.UsageStatus()}
+	snap := accountSnapshot{cooldowns: s.relay.Cooldowns(), paused: s.relay.Paused(), warmup: s.relay.WarmupStatus()}
 	v := poolView{Total: len(accounts), ConcurrencyDefaults: policy.Concurrency}
 	for _, n := range inflight {
 		v.InFlight += n

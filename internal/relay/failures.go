@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/shiceai/agy2api/internal/antigravity"
 	"github.com/shiceai/agy2api/internal/logx"
-	"github.com/shiceai/agy2api/internal/pool"
 	"github.com/shiceai/agy2api/internal/store"
 )
 
@@ -19,7 +17,7 @@ import (
 
 // 这类失败在用量详情里的原因分类（上游错误的分类见 antigravity.ErrorKind）。
 const (
-	KindNoAccount       = "no_account"        // 没有可用账号（都在冷却、并发满了等不到名额、用量达到单号上限）
+	KindNoAccount       = "no_account"        // 没有可用账号（都在冷却、并发满了等不到名额）
 	KindModelNotFound   = "model_not_found"   // 没有账号的目录能解析出请求的模型
 	KindCanceled        = "canceled"          // 客户端在拿到结果前取消
 	KindTransport       = "transport"         // 尝试过的账号都连不上上游（或取不到令牌）
@@ -182,11 +180,6 @@ func (r *Relay) recordNoResponse(ctx context.Context, req Request, tr *trace, er
 	}
 	if kind == KindCanceled {
 		status, msg = StatusClientClosed, "客户端在拿到结果前断开"
-	}
-	// 有账号因为单号用量上限被跳过时写明：回给客户端的是通用的限流说明，看不出是上限挡住的。
-	var ue *pool.UnavailableError
-	if kind == KindNoAccount && errors.As(err.Err, &ue) && ue.Capped > 0 {
-		msg = fmt.Sprintf("没有可用账号，其中 %d 个账号最近 24 小时的用量达到单号上限", ue.Capped)
 	}
 	var timings *store.UsageTimings
 	if wait := tr.cooldownWaitMs(); wait != nil {

@@ -50,11 +50,6 @@ type schedulingView struct {
 	// TOSPause、TOSPauseHours 是封禁后全池暂停的开关和时长（小时），见 relay.Policy.TOSPause。
 	TOSPause      bool `json:"tos_pause"`
 	TOSPauseHours int  `json:"tos_pause_hours"`
-	// TokenCapFree、TokenCapPro、TokenCapUltra 是按套餐档次的单号 24 小时 token 上限，0 表示这一档不限，
-	// 见 relay.Policy.TokenCap。
-	TokenCapFree  int64 `json:"token_cap_free"`
-	TokenCapPro   int64 `json:"token_cap_pro"`
-	TokenCapUltra int64 `json:"token_cap_ultra"`
 }
 
 // schedulingSetting 存在 settings 的 scheduling 键，默认值是 relay.DefaultPolicy。
@@ -98,9 +93,6 @@ func schedulingFromPolicy(p relay.Policy) schedulingView {
 		WeeklyQuota:            p.WeeklyQuota,
 		TOSPause:               p.TOSPause,
 		TOSPauseHours:          int(p.TOSPauseWindow / time.Hour),
-		TokenCapFree:           p.TokenCap.Free,
-		TokenCapPro:            p.TokenCap.Pro,
-		TokenCapUltra:          p.TokenCap.Ultra,
 	}
 }
 
@@ -132,7 +124,6 @@ func (v schedulingView) policy() relay.Policy {
 		WeeklyQuota:            v.WeeklyQuota,
 		TOSPause:               v.TOSPause,
 		TOSPauseWindow:         time.Duration(v.TOSPauseHours) * time.Hour,
-		TokenCap:               pool.TierTokenCap{Free: v.TokenCapFree, Pro: v.TokenCapPro, Ultra: v.TokenCapUltra},
 	}
 }
 
@@ -169,12 +160,6 @@ func (v *schedulingView) UnmarshalJSON(b []byte) error {
 	v.Concurrency = v.ConcurrencyPro
 	return nil
 }
-
-// 单号 24 小时 token 上限的取值范围：太小时一两个请求就到顶（编程代理一次就是几十万），太大没有意义。
-const (
-	minTokenCap = 100_000
-	maxTokenCap = 10_000_000_000
-)
 
 // validate 检查取值范围。access token 有效期 1 小时，提前量最多 50 分钟。额度刷新间隔 0 表示关闭，
 // 开启时 5 分钟到 2 小时：太频繁会给上游添无谓的请求。流式空闲超时 0 表示不断开，开启时 30 秒到 10 分钟：
@@ -222,15 +207,6 @@ func (v schedulingView) validate() error {
 	}
 	if v.StreamIdle != 0 && (v.StreamIdle < 30 || v.StreamIdle > 600) {
 		return fmt.Errorf("stream_idle must be 0 (off) or between 30 and 600")
-	}
-	caps := []struct {
-		name string
-		val  int64
-	}{{"token_cap_free", v.TokenCapFree}, {"token_cap_pro", v.TokenCapPro}, {"token_cap_ultra", v.TokenCapUltra}}
-	for _, c := range caps {
-		if c.val != 0 && (c.val < minTokenCap || c.val > maxTokenCap) {
-			return fmt.Errorf("%s must be 0 (no cap) or between %d and %d", c.name, minTokenCap, maxTokenCap)
-		}
 	}
 	return nil
 }

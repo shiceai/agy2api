@@ -118,8 +118,7 @@ func TestSchedulingSettings(t *testing.T) {
 	if got.Settings != got.Defaults || got.Defaults.ConcurrencyFree != 5 || got.Defaults.ConcurrencyPro != 10 ||
 		got.Defaults.ConcurrencyUltra != 20 || got.Defaults.Concurrency != 10 || !got.Defaults.TokenRefreshEarly ||
 		got.Defaults.TokenRefreshMinLead != 300 || got.Defaults.TokenRefreshMaxLead != 900 ||
-		got.Defaults.QuotaRefresh != 900 || got.Defaults.LowQuota != 10 || got.Defaults.Strategy != pool.StrategyRoundRobin ||
-		got.Defaults.TokenCapFree != 2_000_000 || got.Defaults.TokenCapPro != 5_000_000 || got.Defaults.TokenCapUltra != 10_000_000 {
+		got.Defaults.QuotaRefresh != 900 || got.Defaults.LowQuota != 10 || got.Defaults.Strategy != pool.StrategyRoundRobin {
 		t.Fatalf("未配置时应为默认值：%+v", got)
 	}
 
@@ -135,8 +134,6 @@ func TestSchedulingSettings(t *testing.T) {
 		`{"quota_refresh":7201}`,
 		`{"low_quota":51}`,
 		`{"strategy":"random"}`,
-		`{"token_cap_free":50000}`,
-		`{"token_cap_ultra":10000000001}`,
 	} {
 		if resp := doReq(t, srv, http.MethodPut, "/api/admin/settings/scheduling", nil, bad); resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("%s 应返回 400，实际 %d %s", bad, resp.StatusCode, readBody(resp))
@@ -144,7 +141,7 @@ func TestSchedulingSettings(t *testing.T) {
 	}
 
 	resp := doReq(t, srv, http.MethodPut, "/api/admin/settings/scheduling", nil,
-		`{"token_refresh_early":false,"concurrency":4,"server_error_cooldown":0,"quota_refresh":0,"low_quota":20,"strategy":"smart","token_cap_free":3000000}`)
+		`{"token_refresh_early":false,"concurrency":4,"server_error_cooldown":0,"quota_refresh":0,"low_quota":20,"strategy":"smart"}`)
 	decode(t, resp, &got)
 	// 只给统一的并发上限（旧客户端、升级前存的设置）：三档都用它。
 	if got.Settings.ConcurrencyFree != 4 || got.Settings.ConcurrencyPro != 4 || got.Settings.ConcurrencyUltra != 4 || got.Settings.Concurrency != 4 ||
@@ -152,7 +149,7 @@ func TestSchedulingSettings(t *testing.T) {
 		t.Fatalf("应只改给出的字段：%+v", got.Settings)
 	}
 	p := svc.relay.Policy()
-	if p.Concurrency != pool.UniformConcurrency(4) || p.TokenRefresh.Early || p.ServerErrorCooldown != 0 || p.QuotaRefresh != 0 || p.LowQuota != 0.2 || p.Strategy != pool.StrategySmart || p.TokenCap != (pool.TierTokenCap{Free: 3_000_000, Pro: 5_000_000, Ultra: 10_000_000}) {
+	if p.Concurrency != pool.UniformConcurrency(4) || p.TokenRefresh.Early || p.ServerErrorCooldown != 0 || p.QuotaRefresh != 0 || p.LowQuota != 0.2 || p.Strategy != pool.StrategySmart {
 		t.Fatalf("修改应立即生效：%+v", p)
 	}
 
