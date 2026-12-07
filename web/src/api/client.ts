@@ -245,14 +245,14 @@ export interface Account {
   user_agent: string
   status: string
   disabled_reason?: string
-  // state 是账号此刻在号池里的状态：ok 正常（含预热中）、cooling 有模型在冷却、paused 暂停（代理问题）、pending 待处理
+  // state 是账号此刻在号池里的状态：ok 正常（含养号中）、cooling 有模型在冷却、paused 暂停（代理问题）、pending 待处理
   // （停用或未同步），和概览的号池状态一致，账号页按它筛选。
   state: AccountState
   // 单独设置的并发上限，0 表示按套餐档次的默认值（列表接口的 concurrency_defaults）。
   max_concurrency: number
   // 取视图时该账号进行中的生成请求数（实时并发占用）；要实时刷新用 /api/admin/live（见 lib/live）。
   in_flight: number
-  // 新号预热的情况，只在预热开启且还没预热完时有；要实时刷新用 /api/admin/live。
+  // 养号情况，未养号的账号没有；要实时刷新用 /api/admin/live。
   warmup?: WarmupState
   // 最近 24 小时的 token 用量，没有用量时缺省；要实时刷新用 /api/admin/live。
   usage?: UsageState
@@ -612,7 +612,7 @@ export interface AccountUsage {
 }
 // PoolStatus 是号池里各状态的账号数（互斥）：cooling 有模型在冷却（其它模型照常可用），paused 是代理连不上、
 // 代理停用或只用绑定代理的账号时没绑代理；banned、token_invalid 是停用里因条款封禁、令牌失效被自动停用的。
-// slots 是能接请求的账号（可用、冷却、预热）的并发上限之和。
+// slots 是能接请求的账号（可用、冷却、养号）的并发上限之和。
 export interface PoolStatus {
   total: number
   available: number
@@ -640,7 +640,7 @@ export interface Overview {
   pool: PoolStatus
 }
 // Live 是 /api/admin/live 的实时并发：in_flight 是账号 ID（字符串键）→ 进行中请求数，total 是总数，
-// warmup 是还在新号预热的账号（账号 ID → 预热情况，预热关闭时为空），pool_pause 是生效中的封禁后全池暂停（没有时为 null），
+// warmup 是登记过养号的账号（账号 ID → 养号情况，未养号的不在表里），pool_pause 是生效中的封禁后全池暂停（没有时为 null），
 // now 是服务器时间（Unix 毫秒）。usage 是各账号最近 24 小时的 token 用量（没有用量的不在表里）。
 export interface Live {
   in_flight: Record<string, number>
@@ -662,16 +662,28 @@ export interface PoolPause {
   account_id: number
   account: string
 }
-// WarmupState 是还在新号预热的账号此刻的情况。进度按号龄和成功数各算一份取较大者，任一达标即预热完成。
+// WarmupStatus 是养号状态：warming 养号中、completed 已完成（满观察天数或提前完成，一直保持目标值）、cancelled 已取消（不受限制）。
+export type WarmupStatus = 'warming' | 'completed' | 'cancelled'
+// WarmupState 是账号的养号情况，未养号的账号没有。进度按开始以来的自然时间算；limit、interval_ms 是此刻的并发上限和
+// 同一账号两次请求的最小间隔（已取消的不生效），target_* 是目标值。时间都是 Unix 毫秒。
 export interface WarmupState {
+  status: WarmupStatus
   progress: number // 0～1
-  successes: number // 已攒的成功数（重启清零）
-  success_target: number // 0 表示不按成功数
-  age_minutes: number
-  age_target: number // 分钟，0 表示不按号龄
-  limit: number // 预热后的并发上限
-  normal: number // 正常并发上限
-  interval_ms: number // 同一账号两次请求的最小间隔
+  started_at: number
+  finish_at: number
+  limit: number
+  target_limit: number
+  interval_ms: number
+  target_interval_ms: number
+  params: WarmupParams
+}
+// WarmupParams 是养号参数：观察天数里并发从 initial 放到 target（0 表示跟随账号的并发上限）、请求间隔从 initial 降到 target（毫秒）。
+export interface WarmupParams {
+  observation_days: number
+  initial_concurrency: number
+  target_concurrency: number
+  initial_interval_ms: number
+  target_interval_ms: number
 }
 export interface Settings {
   default_tier: string
@@ -752,17 +764,19 @@ export interface SystemPromptResponse {
   // builtin 是内置官方基线原文，供"来源：内置"时预览，只读。
   builtin: string
 }
-// Warmup 是新号预热与请求节奏设置：间隔用毫秒、号龄用分钟。
-export interface Warmup {
-  enabled: boolean
-  initial_concurrency: number
-  successes: number
-  age_minutes: number
-  initial_interval_ms: number
-  min_interval_ms: number
-}
+// WarmupResponse 是养号设置：settings 是默认参数（新导入的账号和开始养号时用），defaults 是内置默认值，ban_age 是封号时长分布。
 export interface WarmupResponse {
-  settings: Warmup
+  settings: WarmupParams
+  defaults: WarmupParams
+  ban_age: BanAge
+}
+// BanAge 是从导入到被封隔了多久的分布：每档里养过号、没养过号的账号数，两组的中位存活（毫秒，没有样本时为 0），
+// missing 是找不到被封时间（用量记录已清理）的账号数。
+export interface BanAge {
+  buckets: { label: string; warmed: number; never: number }[]
+  warmed: { count: number; median_ms: number }
+  never: { count: number; median_ms: number }
+  missing: number
 }
 // RequestHandling 是请求处理开关：是否内联远程图片 URL、是否把思考内容返回给客户端、是否把 Claude Code 的
 // 联网搜索交给上游的搜索模型。

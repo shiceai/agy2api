@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, Ellipsis, FileText, Stethoscope, FolderInput, Folders, Minus, Network, RefreshCw, Tag, Tags, Trash2, Plus, Power, PowerOff, ShieldCheck } from '@lucide/vue'
+import { Check, Ellipsis, FileText, Stethoscope, FolderInput, Folders, Minus, Network, RefreshCw, Sprout, Tag, Tags, Trash2, Plus, Power, PowerOff, ShieldCheck } from '@lucide/vue'
 import { toast, type ExternalToast } from 'vue-sonner'
 import {
   api,
@@ -26,9 +26,10 @@ import { useLive } from '@/lib/live'
 import { usePaged } from '@/lib/pagination'
 import { useConfirm } from '@/lib/confirm'
 import { toastError } from '@/lib/toast'
+import { warmupLimited, type WarmupAction } from '@/lib/warmup'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import ColumnSettings from '@/components/ColumnSettings.vue'
@@ -95,13 +96,14 @@ function inFlightOf(a: Account): number {
 // 按套餐档次的默认并发上限（设置页 → 账号调度），账号没单独设置时按它的档次取（defaultFor）。
 const concurrencyDefaults = ref<TierConcurrency>({ free: 0, pro: 0, ultra: 0 })
 const defaultFor = (a: Account) => tierDefault(concurrencyDefaults.value, a.subscription?.tier)
-// 账号此刻的新号预热情况：/live 取到后以它为准（不在表里就是没在预热），还没取到时用列表里带的快照。
+// 账号的养号情况：/live 取到后以它为准（不在表里就是未养号），还没取到时用列表里带的快照。
 function warmupOf(a: Account): WarmupState | undefined {
   return live.loaded.value ? live.warmup.value[String(a.id)] : a.warmup
 }
-// 账号此刻生效的并发上限：预热中是压低后的上限。
+// 账号此刻生效的并发上限：养号中、养完的是养号的上限（已取消的不算）。
 function limitOf(a: Account): number {
-  return warmupOf(a)?.limit ?? (a.max_concurrency || defaultFor(a))
+  const w = warmupOf(a)
+  return warmupLimited(w) ? w.limit : a.max_concurrency || defaultFor(a)
 }
 // 账号最近 24 小时的 token 用量：/live 取到后以它为准（不在表里就是 0），还没取到时用列表里带的。
 function usageOf(a: Account): number {
@@ -251,6 +253,8 @@ async function loadGroups() {
 async function load() {
   loadProxies()
   loadGroups()
+  // 养号、并发这类实时数据也一起刷新，操作后不用等下一次轮询。
+  if (live.loaded.value) live.refresh()
   try {
     const res = await api.get<AccountList>('/api/admin/accounts')
     accounts.value = res.accounts ?? []
@@ -392,7 +396,7 @@ function check(id: number, on: boolean | 'indeterminate') {
 const clearSelection = () => (selected.value = new Set())
 
 // batchBusy 是正在进行的批量操作，syncProgress 是批量同步的进度（如 "2/5"）。
-const batchBusy = ref<'' | 'enable' | 'disable' | 'delete' | 'sync'>('')
+const batchBusy = ref<'' | 'enable' | 'disable' | 'delete' | 'sync' | 'warmup'>('')
 const syncProgress = ref('')
 async function batch(action: 'enable' | 'disable' | 'delete') {
   const ids = [...selected.value]
@@ -417,6 +421,23 @@ async function batch(action: 'enable' | 'disable' | 'delete') {
   await load()
 }
 const batchLabels = { enable: '启用', disable: '停用', delete: '删除' } as const
+
+// 批量养号：开始（用默认参数，已在养的从现在重新开始）、提前完成（只对养号中的）、取消（对养号中和已完成的）。
+// 有账号不适用时提示实际处理了几个。
+const warmupLabels: Record<Exclude<WarmupAction, 'resume'>, string> = { start: '开始养号', complete: '提前完成养号', cancel: '取消养号' }
+async function batchWarmup(action: Exclude<WarmupAction, 'resume'>) {
+  const ids = [...selected.value]
+  batchBusy.value = 'warmup'
+  try {
+    const res = await api.post<{ affected: number }>('/api/admin/accounts/batch', { action: `warmup_${action}`, ids })
+    if (res.affected < ids.length) toast.info(`${warmupLabels[action]}：处理了 ${res.affected} 个账号`, { description: '其余账号的养号状态不适用这个操作' })
+  } catch (e) {
+    toastError(`批量${warmupLabels[action]}失败`, e)
+  } finally {
+    batchBusy.value = ''
+  }
+  await load()
+}
 
 // 批量同步要请求上游：逐个同步，间隔 2 秒，结束后给一条汇总提示。
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -557,7 +578,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
           </div>
           <div :class="['flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground', dimmed(a)]">
             <StatusBadge v-if="a.status === 'enabled'" :enabled="true" />
-            <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
+            <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" :account-id="a.id" @changed="load" />
             <CooldownBadge :account="a" />
             <span class="inline-flex min-w-0 items-center gap-0.5"><span v-if="a.group_id" class="shrink-0">分组</span><AccountGroupPicker :account="a" :groups="groups" @changed="load" /></span>
             <button v-if="a.models?.length" type="button" :class="emailLink" @click="modelsOf = a">{{ modelCount(a.models) }} 个模型</button>
@@ -574,7 +595,7 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                 @changed="load"
               >
                 <span :class="inFlightOf(a) ? 'text-foreground' : undefined">{{ inFlightOf(a) }}</span>
-                &nbsp;/&nbsp;{{ warmupOf(a) ? limitOf(a) : a.max_concurrency || `${defaultFor(a)}（默认）` }}
+                &nbsp;/&nbsp;{{ warmupLimited(warmupOf(a)) ? limitOf(a) : a.max_concurrency || `${defaultFor(a)}（默认）` }}
               </AccountConcurrencyPicker>
             </span>
             <span class="tabular-nums">24 小时 <span :class="usageOf(a) ? 'text-foreground' : undefined">{{ fmtTokens(usageOf(a)) }}</span></span>
@@ -670,8 +691,8 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
                 <button v-if="a.models?.length" type="button" :class="emailLink" title="查看能用的模型" @click="modelsOf = a">{{ modelCount(a.models) }}</button>
                 <span v-else class="text-muted-foreground">0</span>
               </TableCell>
-              <!-- 并发：当前进行中 / 生效中的上限（新号预热中是压低后的上限）；当前为 0 时灰色，上限始终灰色。点击修改上限，
-                   面板里写出现状（预热中的正常上限、跟随全局） -->
+              <!-- 并发：当前进行中 / 生效中的上限（养号中、养完的是养号的上限）；当前为 0 时灰色，上限始终灰色。点击修改上限，
+                   面板里写出现状（养号压低到多少、跟随全局） -->
               <TableCell v-else-if="key === 'concurrency'" class="text-center" :class="dimmed(a)">
                 <AccountConcurrencyPicker
                   :account="a"
@@ -687,11 +708,11 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
               <TableCell v-else-if="key === 'usage'" class="text-center whitespace-nowrap tabular-nums" :class="[dimmed(a), !usageOf(a) && 'text-muted-foreground']">
                 {{ fmtTokens(usageOf(a)) }}
               </TableCell>
-              <!-- 状态：启用/停用，预热中、冷却中时附加徽章。多个徽章竖着叠放（额度列本来就是两行），不把表格撑宽 -->
+              <!-- 状态：启用/停用，养号中、冷却中时附加徽章。多个徽章竖着叠放（额度列本来就是两行），不把表格撑宽 -->
               <TableCell v-else-if="key === 'status'">
                 <div class="flex flex-col items-center gap-1">
                   <StatusBadge :enabled="a.status === 'enabled'" :reason="a.disabled_reason" />
-                  <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" />
+                  <WarmupBadge v-if="warmupOf(a)" :state="warmupOf(a)!" :account-id="a.id" @changed="load" />
                   <CooldownBadge :account="a" />
                 </div>
               </TableCell>
@@ -741,10 +762,20 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
         <span v-if="batchBusy === 'sync'" class="tabular-nums"><span class="max-sm:hidden">同步中 </span>{{ syncProgress }}</span>
         <span v-else class="max-sm:sr-only">同步</span>
       </Button>
-      <!-- 分配代理、设置分组、编辑标签：手机上一行放不下，收进"更多"菜单 -->
+      <!-- 分配代理、设置分组、编辑标签、养号：手机上一行放不下，收进"更多"菜单 -->
       <Button variant="ghost" size="sm" class="max-sm:hidden" :disabled="!!batchBusy" @click="showAssign = true"><Network />分配代理</Button>
       <Button variant="ghost" size="sm" class="max-sm:hidden" :disabled="!!batchBusy" @click="showSetGroup = true"><FolderInput />设置分组</Button>
       <Button variant="ghost" size="sm" class="max-sm:hidden" :disabled="!!batchBusy" @click="showTags = true"><Tag />编辑标签</Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <Button variant="ghost" size="sm" class="max-sm:hidden" :disabled="!!batchBusy"><Sprout />养号</Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" class="min-w-32">
+          <DropdownMenuItem @select="batchWarmup('start')">开始养号</DropdownMenuItem>
+          <DropdownMenuItem @select="batchWarmup('complete')">提前完成</DropdownMenuItem>
+          <DropdownMenuItem @select="batchWarmup('cancel')">取消养号</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
           <Button variant="ghost" size="sm" class="px-2 sm:hidden" :disabled="!!batchBusy"><Ellipsis /><span class="sr-only">更多</span></Button>
@@ -753,6 +784,10 @@ function toastBatchSync(total: number, failed: { email: string; error: unknown }
           <DropdownMenuItem @select="showAssign = true"><Network />分配代理</DropdownMenuItem>
           <DropdownMenuItem @select="showSetGroup = true"><FolderInput />设置分组</DropdownMenuItem>
           <DropdownMenuItem @select="showTags = true"><Tag />编辑标签</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem @select="batchWarmup('start')"><Sprout />开始养号</DropdownMenuItem>
+          <DropdownMenuItem @select="batchWarmup('complete')">提前完成养号</DropdownMenuItem>
+          <DropdownMenuItem @select="batchWarmup('cancel')">取消养号</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <Button

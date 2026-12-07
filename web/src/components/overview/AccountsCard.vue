@@ -22,7 +22,7 @@ const LIMIT = 6
 const inFlight = computed(() => props.liveTotal ?? props.pool.in_flight)
 const slotPct = computed(() => (props.pool.slots ? Math.min(100, (inFlight.value / props.pool.slots) * 100) : 0))
 
-// 号池状态：四组互斥，颜色和分布条一致，每组都有名称和数字（不只靠颜色）。note 是会变的补充（预热中几个、
+// 号池状态：四组互斥，颜色和分布条一致，每组都有名称和数字（不只靠颜色）。note 是会变的补充（养号中几个、
 // 待处理里各类几个），没有时为空；每组是什么写在标题旁的 ⓘ 里。
 interface State {
   key: string
@@ -41,7 +41,7 @@ const states = computed<State[]>(() => {
     p.unsynced ? `未同步 ${p.unsynced}` : '',
   ].filter(Boolean)
   return [
-    { key: 'ok', label: '正常', count: p.available + p.warming, note: p.warming ? `含预热中 ${p.warming}` : '', color: 'bg-status-good' },
+    { key: 'ok', label: '正常', count: p.available + p.warming, note: p.warming ? `含养号中 ${p.warming}` : '', color: 'bg-status-good' },
     { key: 'cooling', label: '冷却中', count: p.cooling, note: '', color: 'bg-chart-warning' },
     { key: 'paused', label: '暂停', count: p.paused, note: '', color: 'bg-muted-foreground/50' },
     { key: 'pending', label: '待处理', count: p.disabled + p.unsynced, note: pending.join(' · '), color: 'bg-chart-failure' },
@@ -98,7 +98,7 @@ const planOf = (a: AccountUsage) => (a.downgraded ? '已降档' : planShort(a.pl
               }}<span class="text-muted-foreground"> / </span>{{ pool.concurrency_defaults.ultra }}
             </dd>
           </div>
-          <div class="rounded-xl bg-muted/50 px-3 py-2.5" title="能接请求的账号的并发上限之和（预热中的按压低后的算）">
+          <div class="rounded-xl bg-muted/50 px-3 py-2.5" title="能接请求的账号的并发上限之和（养号中的按压低后的算）">
             <dt class="text-xs text-muted-foreground">上限合计</dt>
             <dd class="mt-0.5 text-lg font-semibold tabular-nums">{{ fmtNum(pool.slots) }}</dd>
           </div>
@@ -172,7 +172,7 @@ const planOf = (a: AccountUsage) => (a.downgraded ? '已降档' : planShort(a.pl
           <h3 class="flex items-center gap-1 text-sm font-semibold">
             号池状态
             <InfoPopover label="号池状态">
-              <p>正常：能接请求，没有模型在冷却（含新号预热中的）。</p>
+              <p>正常：能接请求，没有模型在冷却（含养号中的）。</p>
               <p>冷却中：有模型在冷却，其它模型照常可用，所以也算可用。</p>
               <p>暂停：账号绑定的代理连不上或已停用，或开了只用绑定代理的账号时没绑代理。</p>
               <p>待处理：停用的（被封、令牌失效、手动停用）和还没同步出项目的，要去账号页处理。</p>

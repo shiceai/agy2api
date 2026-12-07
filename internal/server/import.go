@@ -72,6 +72,8 @@ func (s *Service) importCredential(ctx context.Context, cred antigravity.Credent
 	}
 	out := importResult{Warning: res.Warning}
 	if existing == nil {
+		// 新导入的账号自动开始养号；重复导入（已有的账号）不动养号状态。
+		acc.WarmupStatus, acc.WarmupStartedAt, acc.WarmupConfig = s.newAccountWarmup(ctx, time.Now())
 		if err := s.store.CreateAccount(ctx, s.enc, acc); err != nil {
 			return importResult{}, err
 		}

@@ -34,7 +34,7 @@ type accountView struct {
 	MaxConcurrency int `json:"max_concurrency"`
 	// InFlight 是该账号此刻进行中的生成请求数（实时并发占用），取视图时的快照；/live 接口可轮询刷新。
 	InFlight int `json:"in_flight"`
-	// Warmup 是新号预热的情况（进度、压低后的并发上限、请求间隔），只在预热开启且还没预热完时有；/live 接口可轮询刷新。
+	// Warmup 是养号情况（状态、进度、压低后的并发上限、请求间隔），未养号时省略；/live 接口可轮询刷新。
 	Warmup *warmupStateView `json:"warmup,omitempty"`
 	// Usage 是最近 24 小时的 token 用量，没有用量时省略；/live 接口可轮询刷新。
 	Usage      *usageStateView         `json:"usage,omitempty"`
@@ -145,10 +145,7 @@ func (s *Service) toAccountViewWith(a *store.Account, snap accountSnapshot) acco
 	for _, c := range cooldowns[a.ID] {
 		cds = append(cds, cooldownView{Model: c.Model, Until: c.Until.UnixMilli(), Reason: c.Reason})
 	}
-	var warm *warmupStateView
-	if w, ok := snap.warmup[a.ID]; ok {
-		warm = toWarmupStateView(w)
-	}
+	warm := s.accountWarmupView(a, snap)
 	var usage *usageStateView
 	if u, ok := snap.usage[a.ID]; ok {
 		usage = &usageStateView{Tokens: u.Tokens}
@@ -462,6 +459,8 @@ func (s *Service) adminBatchAccounts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n, err = s.store.SetAccountsGroup(r.Context(), req.IDs, req.GroupID)
+	case "warmup_start", "warmup_complete", "warmup_cancel", "warmup_resume":
+		n, err = s.batchWarmup(r.Context(), req.IDs, strings.TrimPrefix(req.Action, "warmup_"))
 	case "add_tags", "remove_tags":
 		tags, terr := normalizeTags(req.Tags)
 		if terr == nil && len(tags) == 0 {
@@ -479,7 +478,7 @@ func (s *Service) adminBatchAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		n = int64(len(req.IDs))
 	default:
-		adminError(w, http.StatusBadRequest, "action must be enable, disable, delete, set_group, add_tags or remove_tags")
+		adminError(w, http.StatusBadRequest, "action must be enable, disable, delete, set_group, add_tags, remove_tags, warmup_start, warmup_complete, warmup_cancel or warmup_resume")
 		return
 	}
 	if errors.Is(err, store.ErrTooManyTags) {
@@ -578,7 +577,7 @@ func overviewSince(raw string, now time.Time) (int64, error) {
 }
 
 // adminLive 返回实时并发：各账号当前进行中的生成请求数（账号 ID → 占用）和总数，供账号页和概览页轮询刷新；
-// warmup 是还在新号预热的账号（账号 ID → 进度、压低后的并发上限、请求间隔），预热关闭时为空；usage 是各账号最近 24 小时的
+// warmup 是登记过养号的账号（账号 ID → 状态、进度、压低后的并发上限、请求间隔），未养号的不在表里；usage 是各账号最近 24 小时的
 // token 用量（没有用量的不在表里）。
 // 只读号池内存，不读库；now 是服务器时间（Unix 毫秒），前端据此对齐"已更新"的时间。
 func (s *Service) adminLive(w http.ResponseWriter, r *http.Request) {

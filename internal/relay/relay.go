@@ -156,7 +156,7 @@ func (r *Relay) InFlight() map[int64]int {
 	return r.pool.InFlightAll()
 }
 
-// WarmupStatus 返回还在新号预热的账号（账号 ID → 预热情况）；预热关闭时为 nil。
+// WarmupStatus 返回号池里登记过养号的账号此刻的养号情况（账号 ID → 情况），未养号的不在表里。
 func (r *Relay) WarmupStatus() map[int64]pool.WarmupState {
 	return r.pool.WarmupStatus(time.Now())
 }

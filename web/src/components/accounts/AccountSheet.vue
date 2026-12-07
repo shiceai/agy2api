@@ -22,6 +22,9 @@ import UsageDetailDialog from '@/components/usage/UsageDetailDialog.vue'
 import ProbeDialog from './ProbeDialog.vue'
 import AccountProxyPicker from './AccountProxyPicker.vue'
 import AccountConcurrencyPicker from './AccountConcurrencyPicker.vue'
+import WarmupStartDialog from './WarmupStartDialog.vue'
+import { fmtInterval, warmupAccount, warmupLimited, type WarmupAction } from '@/lib/warmup'
+import { toastError } from '@/lib/toast'
 
 // 账号详情：在账号列表点邮箱打开（右侧面板，手机上占满）。先是当前状态（额度、冷却），再是所选时间范围内的
 // 调用情况（按每次上游尝试统计：次数、成功率、平均耗时、各模型明细、最近错误，错误可打开调用详情），最后是账号信息。
@@ -36,7 +39,7 @@ const props = defineProps<{
   // defaultConcurrency 是账号套餐档次的默认并发上限（账号没单独设置时用它）。
   defaultConcurrency: number
   inFlight: number
-  // warmup 是新号预热的情况（预热中并发上限被压低），没在预热时为空。
+  // warmup 是养号情况（养号中、养完的并发上限被压低），未养号时为空。
   warmup?: WarmupState
   syncing: boolean
   proxies: Proxy[]
@@ -103,6 +106,35 @@ const concurrencyText = computed(() =>
     ? String(shown.value.max_concurrency)
     : `${props.defaultConcurrency}（跟随 ${tierLabel(shown.value?.subscription?.tier)} 默认）`,
 )
+
+// 养号：状态一行，养号中、养完的下面再写此刻的并发和间隔。操作按状态出现，开始和重新开始走弹窗（可改参数）。
+const warmupText = computed(() => {
+  const w = props.warmup
+  if (!w) return '未养号'
+  if (w.status === 'warming') return `养号中 ${Math.floor(w.progress * 100)}%，${fmtShortTime(w.finish_at)} 完成`
+  return w.status === 'completed' ? '已完成，保持目标值' : '已取消'
+})
+const warmupDetail = computed(() => {
+  const w = props.warmup
+  if (!warmupLimited(w)) return ''
+  if (w.status === 'completed') return `并发 ${w.limit} · 间隔 ${fmtInterval(w.interval_ms)}`
+  return `并发 ${w.limit}（目标 ${w.target_limit}）· 间隔 ${fmtInterval(w.interval_ms)}（目标 ${fmtInterval(w.target_interval_ms)}）`
+})
+const startWarmup = ref(false)
+const warmupBusy = ref(false)
+const warmupLabels: Record<WarmupAction, string> = { start: '开始养号', complete: '提前完成养号', cancel: '取消养号', resume: '恢复养号' }
+async function warmupAct(action: WarmupAction) {
+  if (!shown.value) return
+  warmupBusy.value = true
+  try {
+    await warmupAccount(shown.value.id, action)
+    emit('changed')
+  } catch (e) {
+    toastError(`${warmupLabels[action]}失败`, e)
+  } finally {
+    warmupBusy.value = false
+  }
+}
 
 // 每周额度开关就地修改：跟随全局（设置 → 账号调度 → 额度）、开、关。开启后服务端立即拉一次。
 type WeeklyMode = '' | 'on' | 'off'
@@ -286,7 +318,7 @@ async function saveWeekly() {
                   <AccountConcurrencyPicker
                     :account="shown"
                     :in-flight="inFlight"
-                    :limit="warmup?.limit ?? (shown.max_concurrency || defaultConcurrency)"
+                    :limit="warmupLimited(warmup) ? warmup.limit : shown.max_concurrency || defaultConcurrency"
                     :default-concurrency="defaultConcurrency"
                     :tier="shown.subscription?.tier"
                     :warmup="warmup"
@@ -296,6 +328,20 @@ async function saveWeekly() {
                     <span :class="inFlight ? undefined : 'text-muted-foreground'">{{ inFlight }}</span>
                     <span class="text-muted-foreground">&nbsp;/&nbsp;</span>{{ concurrencyText }}
                   </AccountConcurrencyPicker>
+                </dd>
+                <dt class="text-muted-foreground">养号</dt>
+                <dd>
+                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span class="tabular-nums">{{ warmupText }}</span>
+                    <Button v-if="!warmup" variant="link" size="xs" class="h-auto px-0" @click="startWarmup = true">开始养号</Button>
+                    <template v-else>
+                      <Button v-if="warmup.status === 'warming'" variant="link" size="xs" class="h-auto px-0" :disabled="warmupBusy" @click="warmupAct('complete')">提前完成</Button>
+                      <Button v-if="warmup.status === 'cancelled'" variant="link" size="xs" class="h-auto px-0" :disabled="warmupBusy" @click="warmupAct('resume')">恢复</Button>
+                      <Button v-else variant="link" size="xs" class="h-auto px-0" :disabled="warmupBusy" @click="warmupAct('cancel')">取消</Button>
+                      <Button variant="link" size="xs" class="h-auto px-0" @click="startWarmup = true">重新开始</Button>
+                    </template>
+                  </div>
+                  <p v-if="warmupDetail" class="mt-0.5 text-xs text-muted-foreground tabular-nums">{{ warmupDetail }}</p>
                 </dd>
                 <dt class="text-muted-foreground">代理</dt>
                 <dd class="flex min-w-0 items-center gap-2">
@@ -339,4 +385,5 @@ async function saveWeekly() {
   </Sheet>
   <UsageDetailDialog v-model="detailId" />
   <ProbeDialog v-if="shown" v-model:open="probeOpen" :account="shown" @changed="emit('changed')" />
+  <WarmupStartDialog v-if="shown" v-model:open="startWarmup" :account="shown" @changed="emit('changed')" />
 </template>

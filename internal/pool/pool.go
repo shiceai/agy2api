@@ -94,6 +94,8 @@ type Account struct {
 	weekly map[string]antigravity.WeeklyLimit
 	// tier 是套餐档次（antigravity.Subscription.Tier），没单独设并发上限时按它取默认值；加载时算好，选号时不解析订阅。
 	tier string
+	// warmup 是养号状态（见 warmup.go），未养号时为 nil；加载时解析，选号时只算不读库。
+	warmup *warmupPlan
 }
 
 // NewAccount 用库里的账号构造号池账号（解析模型目录）。号池只放启用的账号；检测停用的账号时直接用它构造。
@@ -110,7 +112,8 @@ func NewAccount(a *store.Account) *Account {
 	}
 	weekly := antigravity.WeeklyLimits(antigravity.UnmarshalQuotaSummary(a.QuotaSummaryJSON), usable)
 	tier := antigravity.UnmarshalSubscription(a.SubscriptionJSON).Tier()
-	return &Account{Account: a, models: models, known: len(catalog) > 0, weekly: weekly, tier: tier}
+	return &Account{Account: a, models: models, known: len(catalog) > 0, weekly: weekly, tier: tier,
+		warmup: newWarmupPlan(a.WarmupStatus, a.WarmupStartedAt, a.WarmupConfig)}
 }
 
 // weeklyLimit 返回某模型所在组的每周额度；没有数据，或已过重置时间（还没拉到新数据，按已恢复算）时 ok 为 false。
@@ -237,7 +240,7 @@ type CooldownInfo struct {
 type Lease struct {
 	Account *Account
 	Model   string // 在该账号目录里解析出的模型 ID
-	// InUse、Limit 是选中时该账号的并发占用（含本次）和生效中的上限（新号预热中是压低后的上限）。
+	// InUse、Limit 是选中时该账号的并发占用（含本次）和生效中的上限（养号中是压低后的上限）。
 	InUse int
 	Limit int
 	// Affinity 是会话粘性的结果：没有优先账号时为空；选中优先账号为 AffinityHit；否则是没选它的原因
@@ -291,11 +294,7 @@ type Pool struct {
 	health map[int64]*health
 	// strategy 是选号方式（Strategy*），空串按轮询。
 	strategy atomic.Value
-	// warmup 是新号预热与请求节奏的设置（*WarmupConfig），nil 或未启用时整套不生效。
-	warmup atomic.Value
-	// success 是各账号累计成功数（预热进度用），nextFree 是各账号下一次可发起请求的最早时间（节奏用）。
-	// 都只在内存里，重启清零；预热进度另算号龄一份取较大者，所以清零不会把老账号重新限流。
-	success  map[int64]int
+	// nextFree 是受养号限制的账号下一次可发起请求的最早时间（请求间隔用），只在内存里，重启清零。
 	nextFree map[int64]time.Time
 	// usage 是各账号最近 24 小时的 token 用量，账号页显示，见 usage24h.go。
 	usage map[int64]*usageLog
@@ -312,7 +311,6 @@ func New(st *store.Store, enc store.Encryptor) *Pool {
 		strikes:   map[int64]strike{},
 		paused:    map[int64]time.Time{},
 		health:    map[int64]*health{},
-		success:   map[int64]int{},
 		nextFree:  map[int64]time.Time{},
 		usage:     map[int64]*usageLog{},
 	}
@@ -456,8 +454,11 @@ func (p *Pool) Select(scope Scope, requested, tier string, exclude map[int64]boo
 // minRetryWake 是按最早可用时刻唤醒时的最短等待：时刻刚好到了也等这么一下，不会原地打转。
 const minRetryWake = 10 * time.Millisecond
 
-// Acquire 同 Select，但支持该模型的账号有因为并发已满或预热节奏未到而不可用的，就等名额释放或节奏放行，最多 wait。
-// waitPrefer 为 true 时（严格粘性）优先账号只是并发已满或节奏未到，就先等它，不借别的账号；等到 wait 用完还没空位，
+// stickyPaceWait：严格粘性下，优先账号的养号请求间隔还剩不超过这么久时先等它，更久的直接借别的账号。
+const stickyPaceWait = 5 * time.Second
+
+// Acquire 同 Select，但支持该模型的账号有因为并发已满或养号的请求间隔未到而不可用的，就等名额释放或间隔放行，最多 wait。
+// waitPrefer 为 true 时（严格粘性）优先账号只是并发已满或间隔快到了，就先等它，不借别的账号；等到 wait 用完还没空位，
 // 再按 Select 借别的账号。等不到时返回最后一次的 *UnavailableError；ctx 取消时返回 ctx.Err()。
 func (p *Pool) Acquire(ctx context.Context, scope Scope, requested, tier string, exclude map[int64]bool, prefer int64, waitPrefer bool, wait time.Duration) (*Lease, error) {
 	deadline := time.Now().Add(wait)
@@ -475,7 +476,7 @@ func (p *Pool) Acquire(ctx context.Context, scope Scope, requested, tier string,
 			}
 			return nil, err
 		}
-		// 有名额释放、到了最早可用的时刻（节奏放行、冷却结束）或等到时限都再选一次：节奏挡住的账号到点就能用，
+		// 有名额释放、到了最早可用的时刻（间隔放行、冷却结束）或等到时限都再选一次：间隔挡住的账号到点就能用，
 		// 不会有名额释放来唤醒，只等释放会白等到时限。到时限后的这一次不再等（见上），严格粘性在这时改为借别的账号。
 		d := remaining
 		if !ue.RetryAt.IsZero() {
@@ -578,22 +579,22 @@ func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool,
 			continue
 		}
 		limit := p.Limit(c.account)
-		if wc := p.warmupCfg(); wc != nil {
-			// 请求节奏：距上次发起不足最小间隔，暂不可用，等到 nextFree。
+		if wl, _, ok := p.warmLimits(c.account, now); ok {
+			// 养号的请求间隔：距上次发起不足间隔，暂不可用，等到 nextFree。
 			if nf, ok := p.nextFree[c.account.ID]; ok && now.Before(nf) {
 				if retryAt.IsZero() || nf.Before(retryAt) {
 					retryAt = nf
 				}
 				busy = true
 				note(c.account.ID, AffinityBusy)
-				// 严格粘性下和并发已满一样先等它：间隔最多几秒，等一下就能保住缓存命中，不必借号。
-				if c.account.ID == prefer {
+				// 严格粘性下间隔快到了就和并发已满一样先等它，保住缓存命中；养号初期的长间隔不等，直接借号。
+				if c.account.ID == prefer && nf.Sub(now) <= stickyPaceWait {
 					preferBusy = &c
 				}
 				continue
 			}
-			// 新号预热：按进度压低并发上限。
-			limit = warmLimit(wc, limit, p.warmProgressLocked(wc, c.account, now))
+			// 养号：按进度压低并发上限。
+			limit = wl
 		}
 		if p.inflight[c.account.ID] >= limit {
 			busy = true
@@ -644,11 +645,10 @@ func (p *Pool) pick(scope Scope, requested, tier string, exclude map[int64]bool,
 	}
 	p.inflight[c.account.ID]++
 	limit := p.Limit(c.account)
-	if wc := p.warmupCfg(); wc != nil {
-		prog := p.warmProgressLocked(wc, c.account, now)
-		limit = warmLimit(wc, limit, prog)
-		// 请求节奏：按进度算下一次可发起的最早时间，隔开同一账号连续的请求。
-		if iv := warmInterval(wc, prog); iv > 0 {
+	if wl, iv, ok := p.warmLimits(c.account, now); ok {
+		limit = wl
+		// 养号的请求间隔：算下一次可发起的最早时间，隔开同一账号连续的请求。
+		if iv > 0 {
 			p.nextFree[c.account.ID] = now.Add(iv)
 		}
 	}
@@ -990,8 +990,4 @@ func (p *Pool) NoteSuccess(accountID int64, firstByte time.Duration) {
 	defer p.mu.Unlock()
 	delete(p.strikes, accountID)
 	p.healthLocked(accountID).note(false, firstByte, time.Now())
-	// 预热进度：累计成功数到达阈值即可，不再往上加（控制取值范围）。
-	if wc := p.warmupCfg(); wc != nil && wc.Successes > 0 && p.success[accountID] < wc.Successes {
-		p.success[accountID]++
-	}
 }

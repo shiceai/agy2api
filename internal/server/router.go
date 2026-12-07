@@ -66,6 +66,7 @@ func (s *Service) Router() http.Handler {
 		r.Post("/accounts/{id}/enable", s.adminSetAccountStatus(store.StatusEnabled))
 		r.Post("/accounts/{id}/disable", s.adminSetAccountStatus(store.StatusDisabled))
 		r.Put("/accounts/{id}/settings", s.adminUpdateAccountSettings)
+		r.Post("/accounts/{id}/warmup", s.adminAccountWarmup)
 		r.Delete("/accounts/{id}", s.adminDeleteAccount)
 		r.Put("/accounts/{id}/proxy", s.adminSetAccountProxy)
 		r.Post("/accounts/assign-proxy", s.adminAssignProxies)

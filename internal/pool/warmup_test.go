@@ -1,207 +1,212 @@
 package pool
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/shiceai/agy2api/internal/store"
 )
 
-// 新号预热：刚导入的账号并发被压到初始值，累计够成功数后放开到正常上限。
-func TestWarmupConcurrencyRamp(t *testing.T) {
+// setWarmup 把账号的养号状态写库后重新加载。
+func (f *fixture) setWarmup(id int64, status string, started time.Time, w WarmupParams) {
+	f.t.Helper()
+	err := f.store.SetAccountWarmups(context.Background(), store.AccountWarmup{ID: id, Status: status, StartedAt: started.UnixMilli(), Config: w.JSON()})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.reload()
+}
+
+// 进度只按自然时间算：10 天、并发 1→5、间隔 30→2 秒，第 5 天并发 3、间隔 16 秒，第 10 天到目标值并保持，状态按已完成。
+func TestWarmupProgressByTime(t *testing.T) {
+	w := WarmupParams{ObservationDays: 10, InitialConcurrency: 1, TargetConcurrency: 5, InitialIntervalMs: 30_000, TargetIntervalMs: 2000}
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		at       time.Duration
+		limit    int
+		interval time.Duration
+		status   string
+	}{
+		{0, 1, 30 * time.Second, WarmupWarming},
+		{5 * 24 * time.Hour, 3, 16 * time.Second, WarmupWarming},
+		{10 * 24 * time.Hour, 5, 2 * time.Second, WarmupCompleted},
+		{30 * 24 * time.Hour, 5, 2 * time.Second, WarmupCompleted},
+	}
+	for _, c := range cases {
+		s, ok := WarmupOf(WarmupWarming, start.UnixMilli(), w.JSON(), 10, start.Add(c.at))
+		if !ok || s.Limit != c.limit || s.Interval != c.interval || s.Status != c.status || s.TargetLimit != 5 {
+			t.Errorf("第 %v：应为并发 %d、间隔 %v、%s，实际 %+v", c.at, c.limit, c.interval, c.status, s)
+		}
+	}
+	if _, ok := WarmupOf(WarmupOff, 0, "", 10, start); ok {
+		t.Error("未养号的账号不应有养号情况")
+	}
+}
+
+// 目标并发为 0 时跟随账号的并发上限；给了更大的目标也不超过账号的上限。提前完成的直接用目标值。
+func TestWarmupTargetFollowsAccountLimit(t *testing.T) {
+	now := time.Now()
+	w := DefaultWarmupParams
+	if s, _ := WarmupOf(WarmupCompleted, now.UnixMilli(), w.JSON(), 7, now); s.Limit != 7 || s.Interval != time.Second || s.Progress != 1 {
+		t.Fatalf("提前完成应直接到目标（跟随账号上限 7、间隔 1 秒）：%+v", s)
+	}
+	w.TargetConcurrency = 20
+	if s, _ := WarmupOf(WarmupCompleted, now.UnixMilli(), w.JSON(), 7, now); s.Limit != 7 || s.TargetLimit != 7 {
+		t.Fatalf("目标并发不应超过账号自己的上限：%+v", s)
+	}
+}
+
+// 参数：不合法或缺失的整体按默认值；校验取值范围。
+func TestWarmupParams(t *testing.T) {
+	if got := ParseWarmupParams(""); got != DefaultWarmupParams {
+		t.Fatalf("空参数应按默认值：%+v", got)
+	}
+	if got := ParseWarmupParams(`{"observation_days":0}`); got != DefaultWarmupParams {
+		t.Fatalf("不合法的参数应按默认值：%+v", got)
+	}
+	bad := []WarmupParams{
+		{ObservationDays: 0, InitialConcurrency: 1, InitialIntervalMs: 1000},
+		{ObservationDays: 1, InitialConcurrency: 0},
+		{ObservationDays: 1, InitialConcurrency: 3, TargetConcurrency: 2},
+		{ObservationDays: 1, InitialConcurrency: 1, InitialIntervalMs: 1000, TargetIntervalMs: 2000},
+	}
+	for _, w := range bad {
+		if w.Validate() == nil {
+			t.Errorf("%+v 应校验失败", w)
+		}
+	}
+}
+
+// 养号中的账号按进度压低并发上限；未养号、已取消的不受限制。租约里的上限是压低后的值（用量详情显示"在用/上限"）。
+func TestWarmupConcurrency(t *testing.T) {
 	f := newFixture(t)
 	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	f.reload()
 	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
-	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 1, Successes: 4, Age: time.Hour})
+	noInterval := WarmupParams{ObservationDays: 3, InitialConcurrency: 1}
+	f.setWarmup(a, WarmupWarming, time.Now(), noInterval)
 
-	// 新号（号龄≈0、成功 0）：并发上限压到 1。
-	l1, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
-	if err != nil {
-		t.Fatalf("第一个请求应有名额：%v", err)
+	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
+	if err != nil || l.Limit != 1 {
+		t.Fatalf("养号初期应有 1 个名额，租约上限为 1：%v %+v", err, l)
 	}
 	_, err = f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 	var ue *UnavailableError
 	if !errors.As(err, &ue) || !ue.Busy {
-		t.Fatalf("预热期并发上限为 1，第二个应 Busy，实际 %v", err)
-	}
-	l1.Release()
-
-	// 攒够成功数后放开到正常上限 5。
-	for range 4 {
-		f.pool.NoteSuccess(a, 0)
-	}
-	var held []*Lease
-	for range 5 {
-		l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
-		if err != nil {
-			t.Fatalf("预热完成后应放开到 5 个名额：%v", err)
-		}
-		held = append(held, l)
-	}
-	if n := f.pool.InFlight(a); n != 5 {
-		t.Fatalf("预热完成后应能占满 5 个名额，实际 %d", n)
-	}
-	for _, l := range held {
-		l.Release()
-	}
-}
-
-// 请求节奏：同一账号两次发起之间要隔最小间隔，间隔内第二次暂不可用。
-func TestWarmupPacing(t *testing.T) {
-	f := newFixture(t)
-	f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
-	f.reload()
-	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
-	// 两个进度维度都关 → 进度满 → 间隔恒为 MinInterval，隔离节奏逻辑。
-	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 5, InitialInterval: 500 * time.Millisecond, MinInterval: 500 * time.Millisecond})
-
-	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
-	if err != nil {
-		t.Fatalf("第一个请求应有名额：%v", err)
-	}
-	l.Release() // 节奏管的是发起间隔，和名额是否释放无关
-	_, err = f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
-	var ue *UnavailableError
-	if !errors.As(err, &ue) || !ue.Busy || ue.RetryAt.IsZero() {
-		t.Fatalf("间隔内第二次应 Busy 并给出 RetryAt，实际 %v", err)
-	}
-	if d := time.Until(ue.RetryAt); d <= 0 || d > 500*time.Millisecond {
-		t.Fatalf("RetryAt 应在约 500ms 内，实际 %v", d)
-	}
-}
-
-// 节奏挡住时等到放行就选上：节奏放行不会有名额释放来唤醒，不能白等到时限（线上见过白等 3.5 秒，最坏等满时限）。
-func TestAcquireWakesWhenPacingAllows(t *testing.T) {
-	f := newFixture(t)
-	f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
-	f.reload()
-	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
-	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 5, InitialInterval: 300 * time.Millisecond, MinInterval: 300 * time.Millisecond})
-
-	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
-	if err != nil {
-		t.Fatalf("第一个请求应有名额：%v", err)
-	}
-	l.Release() // 释放发生在下一个请求开始等之前，之后再没有释放可以唤醒它
-	start := time.Now()
-	l2, err := f.pool.Acquire(t.Context(), nil, "gemini-2.5-flash", "medium", nil, 0, false, 5*time.Second)
-	if err != nil {
-		t.Fatalf("节奏放行后应选上：%v", err)
-	}
-	l2.Release()
-	if d := time.Since(start); d < 200*time.Millisecond || d > 2*time.Second {
-		t.Fatalf("应等约一个间隔（300ms）就选上，实际 %v", d)
-	}
-}
-
-// 严格粘性：绑定的账号被节奏挡住时先等它，不借别的账号；不严格时直接用别的账号。
-func TestStrictWaitsForPacedPrefer(t *testing.T) {
-	f := newFixture(t)
-	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
-	b := f.addAccount("b@example.com", "p-b", "enabled", "gemini-2.5-flash")
-	f.reload()
-	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
-	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 5, InitialInterval: 300 * time.Millisecond, MinInterval: 300 * time.Millisecond})
-
-	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, a)
-	if err != nil || l.Account.ID != a {
-		t.Fatalf("第一个请求应选中绑定账号 a：%v", err)
+		t.Fatalf("养号初期并发上限为 1，第二个应 Busy：%v", err)
 	}
 	l.Release()
 
-	// 严格：a 在间隔内，b 随时可用，仍等 a 放行。
-	start := time.Now()
-	la, err := f.pool.Acquire(t.Context(), nil, "gemini-2.5-flash", "medium", nil, a, true, 5*time.Second)
-	if err != nil || la.Account.ID != a {
-		t.Fatalf("严格粘性应等绑定账号 a，实际 %v %v", la, err)
+	for _, status := range []string{WarmupCancelled, WarmupOff} {
+		f.setWarmup(a, status, time.Now(), noInterval)
+		var held []*Lease
+		for range 5 {
+			l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
+			if err != nil {
+				t.Fatalf("%q 时应能占满正常的 5 个名额：%v", status, err)
+			}
+			held = append(held, l)
+		}
+		for _, l := range held {
+			l.Release()
+		}
 	}
-	la.Release()
-	if d := time.Since(start); d < 200*time.Millisecond || d > 2*time.Second {
-		t.Fatalf("应等约一个间隔（300ms）就选上 a，实际 %v", d)
-	}
-
-	// 不严格：a 刚用过、又在间隔内，直接用 b。
-	lb, err := f.pool.Acquire(t.Context(), nil, "gemini-2.5-flash", "medium", nil, a, false, 5*time.Second)
-	if err != nil || lb.Account.ID != b {
-		t.Fatalf("不严格时应临时用 b，实际 %v %v", lb, err)
-	}
-	lb.Release()
 }
 
-// 租约里的上限是生效中的上限：预热中是压低后的值（用量详情显示"在用/上限"）。
-func TestLeaseLimitReflectsWarmup(t *testing.T) {
+// 请求间隔：同一账号两次发起之间要隔开，间隔内第二次暂不可用、给出放行时刻；Acquire 等到放行就选上。
+func TestWarmupInterval(t *testing.T) {
 	f := newFixture(t)
-	f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
+	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
 	f.reload()
 	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
-	f.pool.SetWarmup(WarmupConfig{Enabled: true, InitialConcurrency: 1, Successes: 4, Age: time.Hour})
+	f.setWarmup(a, WarmupCompleted, time.Now(), WarmupParams{ObservationDays: 1, InitialConcurrency: 5,
+		InitialIntervalMs: 300, TargetIntervalMs: 300})
 
 	l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Release()
-	if l.Limit != 1 {
-		t.Fatalf("新号预热初期租约上限应为 1，实际 %d", l.Limit)
+	l.Release() // 间隔管的是发起，和名额是否释放无关
+	_, err = f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
+	var ue *UnavailableError
+	if !errors.As(err, &ue) || !ue.Busy || ue.RetryAt.IsZero() || time.Until(ue.RetryAt) > 300*time.Millisecond {
+		t.Fatalf("间隔内第二次应 Busy 并给出 300ms 内的放行时刻：%v", err)
+	}
+	start := time.Now()
+	l2, err := f.pool.Acquire(t.Context(), nil, "gemini-2.5-flash", "medium", nil, 0, false, 5*time.Second)
+	if err != nil {
+		t.Fatalf("间隔放行后应选上：%v", err)
+	}
+	l2.Release()
+	if d := time.Since(start); d < 200*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("应等约一个间隔就选上，实际 %v", d)
 	}
 }
 
-// 预热情况：预热中的账号给出进度、压低后的上限和间隔；预热完成后不再列出；关掉预热时为 nil。
-func TestWarmupStatus(t *testing.T) {
+// 严格粘性：绑定的账号的间隔快到了（不超过 stickyPaceWait）就先等它；养号初期的长间隔不等，直接借别的账号。
+func TestStrictWaitsOnlyForShortInterval(t *testing.T) {
 	f := newFixture(t)
 	a := f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
+	b := f.addAccount("b@example.com", "p-b", "enabled", "gemini-2.5-flash")
 	f.reload()
 	f.pool.SetDefaultConcurrency(UniformConcurrency(5))
-	cfg := WarmupConfig{Enabled: true, InitialConcurrency: 1, Successes: 4, Age: time.Hour,
-		InitialInterval: 1500 * time.Millisecond}
-	f.pool.SetWarmup(cfg)
+	short := WarmupParams{ObservationDays: 1, InitialConcurrency: 5, InitialIntervalMs: 300, TargetIntervalMs: 300}
+	f.setWarmup(a, WarmupCompleted, time.Now(), short)
 
-	for range 2 {
-		f.pool.NoteSuccess(a, 0)
+	pick := func(strict bool) (*Lease, time.Duration) {
+		t.Helper()
+		start := time.Now()
+		l, err := f.pool.Acquire(t.Context(), nil, "gemini-2.5-flash", "medium", nil, a, strict, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Release()
+		return l, time.Since(start)
 	}
-	s, ok := f.pool.WarmupStatus(time.Now())[a]
-	if !ok {
-		t.Fatal("新号应在预热中")
+	if l, _ := pick(true); l.Account.ID != a {
+		t.Fatal("第一个请求应选中绑定账号 a")
 	}
-	// 成功 2/4 → 进度 0.5（号龄几乎为 0）：上限 1+round(4×0.5)=3，间隔 1500×(1-0.5)=750ms。
-	if s.Successes != 2 || s.SuccessTarget != 4 || s.AgeTarget != time.Hour || s.Normal != 5 {
-		t.Fatalf("预热情况不对：%+v", s)
+	if l, d := pick(true); l.Account.ID != a || d < 200*time.Millisecond {
+		t.Fatalf("严格粘性应等 a 的短间隔（300ms），实际 %d 用了 %v", l.Account.ID, d)
 	}
-	if s.Progress < 0.5 || s.Progress > 0.51 || s.Limit != 3 || s.Interval < 740*time.Millisecond || s.Interval > 750*time.Millisecond {
-		t.Fatalf("进度、上限、间隔不对：%+v", s)
-	}
-
-	for range 2 {
-		f.pool.NoteSuccess(a, 0)
-	}
-	if _, ok := f.pool.WarmupStatus(time.Now())[a]; ok {
-		t.Fatal("攒够成功数后不应再列出")
+	if l, _ := pick(false); l.Account.ID != b {
+		t.Fatal("不严格时 a 在间隔内应临时用 b")
 	}
 
-	cfg.Enabled = false
-	f.pool.SetWarmup(cfg)
-	if st := f.pool.WarmupStatus(time.Now()); st != nil {
-		t.Fatalf("关掉预热时应为 nil，实际 %v", st)
+	long := WarmupParams{ObservationDays: 3, InitialConcurrency: 1, InitialIntervalMs: 30_000, TargetIntervalMs: 1000}
+	f.setWarmup(a, WarmupWarming, time.Now(), long)
+	pick(true) // a 刚发起一次，接下来 30 秒在间隔内
+	if l, d := pick(true); l.Account.ID != b || d > time.Second {
+		t.Fatalf("a 的间隔还有约 30 秒，严格粘性也应直接借 b，实际 %d 用了 %v", l.Account.ID, d)
 	}
 }
 
-// 关掉预热后一切照旧：新号也能占满正常上限，没有间隔限制。
-func TestWarmupDisabled(t *testing.T) {
+// 养号情况：登记过养号的账号都列出（养号中、已完成、已取消），未养号的不列；满观察天数的养号中按已完成。
+func TestWarmupStatus(t *testing.T) {
 	f := newFixture(t)
-	f.addAccount("a@example.com", "p-a", "enabled", "gemini-2.5-flash")
-	f.reload()
-	f.pool.SetDefaultConcurrency(UniformConcurrency(3))
-	f.pool.SetWarmup(WarmupConfig{Enabled: false, InitialConcurrency: 1, Successes: 10, Age: time.Hour})
-
-	var held []*Lease
-	for range 3 {
-		l, err := f.pool.Select(nil, "gemini-2.5-flash", "medium", nil, 0)
-		if err != nil {
-			t.Fatalf("预热关闭时新号应能占满 3 个名额：%v", err)
-		}
-		held = append(held, l)
+	ids := map[string]int64{}
+	for _, name := range []string{"new", "old", "early", "cancelled", "off"} {
+		ids[name] = f.addAccount(name+"@example.com", "p-"+name, "enabled", "m")
 	}
-	for _, l := range held {
-		l.Release()
+	f.reload()
+	now := time.Now()
+	f.setWarmup(ids["new"], WarmupWarming, now.Add(-24*time.Hour), DefaultWarmupParams)
+	f.setWarmup(ids["old"], WarmupWarming, now.Add(-4*24*time.Hour), DefaultWarmupParams)
+	f.setWarmup(ids["early"], WarmupCompleted, now, DefaultWarmupParams)
+	f.setWarmup(ids["cancelled"], WarmupCancelled, now, DefaultWarmupParams)
+	got := f.pool.WarmupStatus(now)
+	want := map[string]string{"new": WarmupWarming, "old": WarmupCompleted, "early": WarmupCompleted, "cancelled": WarmupCancelled}
+	if len(got) != len(want) {
+		t.Fatalf("应列出 %d 个登记过养号的账号：%+v", len(want), got)
+	}
+	for name, status := range want {
+		if got[ids[name]].Status != status {
+			t.Errorf("%s 应为 %s：%+v", name, status, got[ids[name]])
+		}
+	}
+	if p := got[ids["new"]].Progress; p < 0.32 || p > 0.34 {
+		t.Errorf("养了 1 天（共 3 天）进度应约 1/3：%v", p)
 	}
 }

@@ -50,8 +50,8 @@ APIs (Claude Code, Codex, the OpenAI SDK and others connect directly), and comes
 - **Lower the ban risk**: by default, requests carry the official client's base system prompt and declare a client version from a
   verified official build (kept current with official releases automatically, no gateway upgrade needed), so the upstream sees
   something closer to the official client; when it blocks Claude Code or Codex by
-  their system prompt, the gateway moves the system into a user message automatically; optional new-account warmup (gradual
-  ramp-up) and request pacing (spacing out a single account's requests); optional ban protection that pauses the whole pool
+  their system prompt, the gateway moves the system into a user message automatically; new accounts are warmed up
+  automatically (concurrency and request spacing relax gradually over a few days); optional ban protection that pauses the whole pool
   for a while after an account is banned for terms of service violations
 - **Egress proxies**: bind each account to a fixed egress proxy (http, https, socks5)
 - **API keys**: expiry, token limits, allowed models, allowed account groups

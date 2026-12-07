@@ -78,7 +78,7 @@ const cards = computed(() => {
       ring: { part: usable, total: p?.total ?? 0 },
       value: fmtNum(p?.total ?? 0),
       details: [
-        { label: '可用', value: fmtNum(usable), tone: 'good', title: '能接请求的账号，含预热中和有模型在冷却的' },
+        { label: '可用', value: fmtNum(usable), tone: 'good', title: '能接请求的账号，含养号中和有模型在冷却的' },
         { label: '不可用', value: fmtNum(unusable), tone: unusable ? 'bad' : undefined, title: '暂停、停用和未同步的账号' },
       ] as [MetricDetail, MetricDetail],
     },

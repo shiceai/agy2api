@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { Input } from '@/components/ui/input'
 
-// 带单位的数字输入框。清空时值为 NaN，交给表单校验提示。
+// 带单位的数字输入框。清空时值为 NaN，交给表单校验提示。step 是步长，默认 1（整数），小于 1 时可以填小数。
 const model = defineModel<number>({ required: true })
-defineProps<{ unit: string; min?: number; max?: number; id?: string; disabled?: boolean; label?: string }>()
+withDefaults(defineProps<{ unit: string; min?: number; max?: number; step?: number; id?: string; disabled?: boolean; label?: string }>(), { step: 1 })
 
 function onInput(v: string | number) {
   model.value = v === '' ? NaN : Number(v)
@@ -16,8 +16,8 @@ function onInput(v: string | number) {
       :id="id"
       :model-value="Number.isNaN(model) ? '' : model"
       type="number"
-      inputmode="numeric"
-      step="1"
+      :inputmode="step < 1 ? 'decimal' : 'numeric'"
+      :step="step"
       :min="min"
       :max="max"
       :disabled="disabled"

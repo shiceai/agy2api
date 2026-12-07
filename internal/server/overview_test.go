@@ -96,7 +96,8 @@ func TestOverviewDetails(t *testing.T) {
 		ov.ByAccount[0].Requests != 2 || ov.ByAccount[0].Errors != 1 {
 		t.Fatalf("by account = %+v", ov.ByAccount)
 	}
-	if p := ov.Pool; p.Total != 1 || p.Available != 1 || p.Slots <= 0 || p.ConcurrencyDefaults.Pro <= 0 {
+	// 新导入的账号在养号中（测试服务放宽了养号参数，名额不压低）。
+	if p := ov.Pool; p.Total != 1 || p.Warming != 1 || p.Slots != p.ConcurrencyDefaults.Pro || p.ConcurrencyDefaults.Pro <= 0 {
 		t.Fatalf("pool = %+v", p)
 	}
 	if h := ov.Hourly[0]; h.FirstTokenP50 == nil || *h.FirstTokenP50 != 800 || h.LatencyP50 == nil || *h.LatencyP50 != 2000 || h.CachedTokens != 40 {
@@ -141,7 +142,7 @@ func TestClassifyAccount(t *testing.T) {
 	snap := accountSnapshot{
 		cooldowns: map[int64][]pool.CooldownInfo{4: {{Model: "m"}}, 5: {{Model: "m"}}},
 		paused:    map[int64]time.Time{3: time.Now().Add(time.Minute)},
-		warmup:    map[int64]pool.WarmupState{5: {Limit: 1}, 6: {Limit: 1}},
+		warmup:    map[int64]pool.WarmupState{5: {Status: pool.WarmupWarming, Limit: 1}, 6: {Status: pool.WarmupWarming, Limit: 1}},
 	}
 	acct := func(id int64, mut func(*store.Account)) *store.Account {
 		a := &store.Account{ID: id, Status: store.StatusEnabled, ProjectID: "p", ProxyID: 1}

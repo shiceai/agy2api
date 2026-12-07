@@ -62,9 +62,11 @@ import type {
   UsageLog,
   UsageRecord,
   UsageState,
-  Warmup,
+  BanAge,
+  WarmupParams,
   WarmupResponse,
   WarmupState,
+  WarmupStatus,
 } from '@/api/client'
 
 export const DEMO_PASSWORD = 'demo'
@@ -146,9 +148,13 @@ let nextProxyId = 4
 
 // --- 账号 ---
 
-interface DemoAccount extends Omit<Account, 'proxy' | 'in_flight' | 'model_count' | 'weekly_quota_on' | 'state'> {
+interface DemoAccount extends Omit<Account, 'proxy' | 'in_flight' | 'model_count' | 'weekly_quota_on' | 'state' | 'warmup'> {
   proxy_id: number
+  // wu 是养号状态（同服务端账号上存的三列），未养号时没有。
+  wu?: { status: WarmupStatus; started_at: number; params: WarmupParams }
 }
+// builtinWarmup 是内置的养号默认参数，同服务端 pool.DefaultWarmupParams。
+const builtinWarmup: WarmupParams = { observation_days: 3, initial_concurrency: 1, target_concurrency: 0, initial_interval_ms: 30_000, target_interval_ms: 1000 }
 const proSubscription = (): Subscription => ({
   current_tier: 'Antigravity', current_tier_id: 'free-tier', paid_tier: 'Google AI Pro', paid_tier_id: 'g1-pro-tier',
   credits: 0, downgraded: false, tier: 'pro', checked_at: start - 3 * HOUR,
@@ -225,10 +231,11 @@ let accounts: DemoAccount[] = [
       .filter((m) => m.family === 'claude-sonnet-5-5')
       .map((m) => ({ model: m.id, until: start + 4 * MIN, reason: 'rate_limit' })),
   }),
-  // 刚导入的新号：打开"设置 → 预热节奏"后账号页显示预热进度
+  // 刚导入的新号：自动养号，账号页显示养号进度
   newAccount(3, 'carol@example.com', 'Carol', 0, {
     group_id: 2, tags: ['新号'],
     models: withoutCarbon(accountModels(3, 'gemini-3.8-flash')), created_at: start - 40 * MIN, synced_at: start - 40 * MIN,
+    wu: { status: 'warming', started_at: start - 40 * MIN, params: { ...builtinWarmup } },
   }),
   newAccount(4, 'dave@example.com', 'Dave', 3, { group_id: 2, tags: ['美国'], ...geminiWindowUsedUp(accountModels(4)) }),
   newAccount(5, 'erin@example.com', 'Erin', 0, {
@@ -466,7 +473,7 @@ function demoClass(a: DemoAccount, now: number): DemoClass {
   if (!a.project_id) return 'unsynced'
   if (a.proxy_paused_until > now || proxyById(a.proxy_id)?.status === 'disabled' || (scheduling.require_proxy && !a.proxy_id)) return 'paused'
   if (a.cooldowns.some((c) => c.until > now)) return 'cooling'
-  return demoWarmup(a, now) ? 'warming' : 'available'
+  return demoWarmup(a, now)?.status === 'warming' ? 'warming' : 'available'
 }
 const demoStates: Record<DemoClass, AccountState> = { disabled: 'pending', unsynced: 'pending', paused: 'paused', cooling: 'cooling', warming: 'ok', available: 'ok' }
 
@@ -480,7 +487,7 @@ function accountView(a: DemoAccount): Account {
   const p = proxyById(a.proxy_id)
   const now = Date.now()
   const cooldowns: Cooldown[] = a.cooldowns.filter((c) => c.until > now)
-  const { proxy_id: _, ...rest } = a
+  const { proxy_id: _, wu: __, ...rest } = a
   return {
     ...rest, cooldowns, model_count: a.models.length, in_flight: live.in_flight[String(a.id)] ?? 0, warmup: demoWarmup(a, now),
     usage: demoUsage(a, now),
@@ -541,26 +548,44 @@ function logView(r: UsageRecord): UsageLog {
   return { ...r, account_email: a?.email ?? '', api_key_name: k?.name ?? '', api_key_prefix: k?.prefix ?? '', source: failureSource(r) }
 }
 
-// 新号预热与请求节奏的设置（接口在下面"设置"一节）。放在这里是因为加载时 tickLive 就要用。
-let warmup: Warmup = { enabled: false, initial_concurrency: 1, successes: 20, age_minutes: 120, initial_interval_ms: 1500, min_interval_ms: 0 }
+// 养号默认参数（接口在下面"设置"一节）。
+let warmupDefaults: WarmupParams = { ...builtinWarmup }
 
-// demoWarmup 按演示站的预热设置和账号导入时间模拟预热情况（成功数按导入后每 5 分钟一次估），
-// 算法同号池：进度取号龄和成功数的较大者，并发上限、请求间隔随进度线性变化。预热关闭或已预热完时没有。
+// demoWarmup 同号池：进度按开始以来的自然时间算，并发、请求间隔随进度线性变化，目标并发 0 跟随账号上限、都不超过它；
+// 养号中满观察天数按已完成算，提前完成的直接用目标值。未养号时没有。
 function demoWarmup(a: DemoAccount, now: number): WarmupState | undefined {
-  if (!warmup.enabled || a.status !== 'enabled' || (warmup.age_minutes <= 0 && warmup.successes <= 0)) return undefined
-  const ageMin = Math.max(0, (now - a.created_at) / MIN)
-  const successes = Math.min(warmup.successes, Math.floor(ageMin / 5))
-  let progress = warmup.age_minutes > 0 ? Math.min(ageMin / warmup.age_minutes, 1) : 0
-  if (warmup.successes > 0) progress = Math.max(progress, Math.min(successes / warmup.successes, 1))
-  if (progress >= 1) return undefined
+  const w = a.wu
+  if (!w) return undefined
+  const p = w.params
+  const span = p.observation_days * DAY
+  const progress = w.status === 'completed' ? 1 : Math.min(Math.max((now - w.started_at) / span, 0), 1)
   const normal = a.max_concurrency || defaultLimit(a)
-  const initial = Math.max(warmup.initial_concurrency, 1)
-  const limit = initial >= normal ? normal : Math.min(normal, initial + Math.round((normal - initial) * progress))
-  const interval = Math.round(warmup.initial_interval_ms + (warmup.min_interval_ms - warmup.initial_interval_ms) * progress)
+  const target = p.target_concurrency > 0 && p.target_concurrency <= normal ? p.target_concurrency : normal
+  const initial = Math.min(p.initial_concurrency, target)
   return {
-    progress, successes, success_target: warmup.successes, age_minutes: Math.floor(ageMin), age_target: warmup.age_minutes,
-    limit, normal, interval_ms: Math.max(0, interval),
+    status: w.status === 'warming' && progress >= 1 ? 'completed' : w.status,
+    progress, started_at: w.started_at, finish_at: w.started_at + span,
+    limit: Math.max(Math.round(initial + (target - initial) * progress), 1), target_limit: target,
+    interval_ms: Math.round(p.initial_interval_ms + (p.target_interval_ms - p.initial_interval_ms) * progress),
+    target_interval_ms: p.target_interval_ms, params: { ...p },
   }
+}
+
+// demoWarmupAct 同服务端的养号操作：开始从现在起计时；提前完成只对养号中、还没到期的；取消对养号中和已完成的；
+// 恢复只对已取消的。返回是否有变化。
+function demoWarmupAct(a: DemoAccount, action: string, params?: WarmupParams): boolean {
+  const now = Date.now()
+  const cur = demoWarmup(a, now)
+  if (action === 'start') {
+    a.wu = { status: 'warming', started_at: now, params: { ...(params ?? warmupDefaults) } }
+    return true
+  }
+  if (!a.wu || !cur) return false
+  if (action === 'complete' && cur.status === 'warming') a.wu.status = 'completed'
+  else if (action === 'cancel' && a.wu.status !== 'cancelled') a.wu.status = 'cancelled'
+  else if (action === 'resume' && a.wu.status === 'cancelled') a.wu.status = 'warming'
+  else return false
+  return true
 }
 
 // 实时并发：每次读取时在 0～2 之间轻微变化，看起来像有流量在跑；预热中的账号带上预热情况。
@@ -699,7 +724,7 @@ function overview(since: number): Overview {
     }
     pool[c]++
     const w = demoWarmup(a, now)
-    pool.slots += w ? w.limit : a.max_concurrency || defaultLimit(a)
+    pool.slots += w && w.status !== 'cancelled' ? w.limit : a.max_concurrency || defaultLimit(a)
   }
   const totals = summarize(usage)
   for (const k of Object.keys(demoArchived) as (keyof UsageSummary)[]) totals[k] += demoArchived[k]
@@ -923,6 +948,12 @@ on('DELETE', '/accounts/(\\d+)', (m) => {
   accounts = accounts.filter((a) => a.id !== Number(m[1]))
   return ok
 })
+on('POST', '/accounts/(\\d+)/warmup', (m, _q, b) => {
+  const a = findAccount(Number(m[1]))
+  if (!['start', 'complete', 'cancel', 'resume'].includes(String(b.action))) fail(400, 'action must be start, complete, cancel or resume')
+  demoWarmupAct(a, String(b.action), b.params as WarmupParams | undefined)
+  return { account: accountView(a) }
+})
 on('PUT', '/accounts/(\\d+)/settings', (m, _q, b) => {
   const a = findAccount(Number(m[1]))
   if (b.max_concurrency !== undefined) a.max_concurrency = Math.max(0, Number(b.max_concurrency) || 0)
@@ -1002,6 +1033,10 @@ on('POST', '/accounts/batch', (_m, _q, b) => {
     selected.forEach((a, i) => (a.tags = next[i]))
     return ok
   }
+  if (typeof b.action === 'string' && b.action.startsWith('warmup_')) {
+    const action = b.action.slice('warmup_'.length)
+    return { affected: selected.filter((a) => demoWarmupAct(a, action)).length }
+  }
   for (const a of selected) {
     if (b.action === 'enable') a.status = 'enabled'
     if (b.action === 'disable') a.status = 'disabled'
@@ -1039,7 +1074,8 @@ on('POST', '/accounts/import', (_m, _q, b): ImportResult => {
   let proxyId = 0
   if (proxy?.mode === 'proxy') proxyId = Number(proxy.proxy_id) || 0
   if (proxy?.mode === 'auto') proxyId = proxies.find((p) => p.status === 'enabled' && !accounts.some((x) => x.proxy_id === p.id))?.id ?? 0
-  const a = newAccount(id, `demo-user-${id}@example.com`, `Demo User ${id}`, proxyId, { created_at: Date.now(), synced_at: Date.now(), models_refreshed_at: Date.now() })
+  const a = newAccount(id, `demo-user-${id}@example.com`, `Demo User ${id}`, proxyId, { created_at: Date.now(), synced_at: Date.now(), models_refreshed_at: Date.now(),
+    wu: { status: 'warming', started_at: Date.now(), params: { ...warmupDefaults } } })
   accounts.push(a)
   return { account: accountView(a), created: true, reenabled: false }
 })
@@ -1352,10 +1388,26 @@ on('PUT', '/settings/request-handling', (_m, _q, b): RequestHandlingResponse => 
   return { settings: requestHandling }
 })
 
-on('GET', '/settings/warmup', (): WarmupResponse => ({ settings: warmup }))
+// demoBanAge 是演示用的封号时长分布：没养过号的多在导入后一天内被封，养过号的活得久。
+const demoBanAge: BanAge = {
+  buckets: [
+    { label: '0～6 小时', warmed: 0, never: 3 },
+    { label: '6～24 小时', warmed: 0, never: 2 },
+    { label: '1～3 天', warmed: 1, never: 1 },
+    { label: '3～7 天', warmed: 0, never: 0 },
+    { label: '7～14 天', warmed: 1, never: 0 },
+    { label: '14～30 天', warmed: 0, never: 0 },
+    { label: '30 天以上', warmed: 0, never: 0 },
+  ],
+  warmed: { count: 2, median_ms: 5 * DAY },
+  never: { count: 6, median_ms: 7 * HOUR },
+  missing: 1,
+}
+const warmupView = (): WarmupResponse => ({ settings: warmupDefaults, defaults: builtinWarmup, ban_age: demoBanAge })
+on('GET', '/settings/warmup', warmupView)
 on('PUT', '/settings/warmup', (_m, _q, b): WarmupResponse => {
-  warmup = { ...warmup, ...(b as Partial<Warmup>) }
-  return { settings: warmup }
+  warmupDefaults = { ...warmupDefaults, ...(b as Partial<WarmupParams>) }
+  return warmupView()
 })
 
 // 告警通知（渠道的地址和密钥不回显，同服务端）。

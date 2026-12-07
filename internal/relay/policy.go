@@ -5,6 +5,7 @@ import (
 
 	"github.com/shiceai/agy2api/internal/antigravity"
 	"github.com/shiceai/agy2api/internal/pool"
+	"github.com/shiceai/agy2api/internal/store"
 )
 
 // Policy 是管理端可调的调度与容错设置，整体替换、立即生效（见 Relay.SetPolicy）。
@@ -109,4 +110,9 @@ func (r *Relay) ConcurrencyLimit(accountID int64) int {
 // Policy 返回当前的调度与容错设置。
 func (r *Relay) Policy() Policy {
 	return r.config().policy
+}
+
+// LimitOf 返回账号的并发上限（单独设置的优先，否则按套餐档次的默认值），不在号池里的账号（停用、未同步）也能算。
+func (r *Relay) LimitOf(a *store.Account) int {
+	return r.pool.Limit(pool.NewAccount(a))
 }

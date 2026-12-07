@@ -8,7 +8,7 @@ export function useLive(intervalMs = 3000) {
   // inFlight 的键是账号 ID 的字符串形式（JSON 对象键），用 id 查时转成字符串。
   const inFlight = ref<Record<string, number>>({})
   const total = ref(0)
-  // warmup 是还在新号预热的账号（键同 inFlight），不在表里的账号没在预热。
+  // warmup 是登记过养号的账号（键同 inFlight），不在表里的账号未养号。
   const warmup = ref<Record<string, WarmupState>>({})
   // usage 是各账号最近 24 小时的 token 用量（键同 inFlight，没有用量的不在表里）。
   const usage = ref<Record<string, UsageState>>({})

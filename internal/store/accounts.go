@@ -49,6 +49,11 @@ type Account struct {
 	ProxyDisabled bool
 	// GroupID 是所在的分组（见 AccountGroup），0 表示未分组。
 	GroupID int64
+	// WarmupStatus、WarmupStartedAt、WarmupConfig 是养号状态、观察起点（Unix 毫秒）和开始时定下的参数（JSON），
+	// 含义见 pool 的 warmup.go；WarmupStatus 为空表示未养号。
+	WarmupStatus    string
+	WarmupStartedAt int64
+	WarmupConfig    string
 	// Tags 是账号的标签（见 tags.go），按添加先后排，没有时为空切片。
 	Tags      []string
 	CreatedAt int64
@@ -88,12 +93,14 @@ func (s *Store) CreateAccount(ctx context.Context, enc Encryptor, a *Account) er
 		INSERT INTO accounts
 		  (email,name,project_id,user_project_id,refresh_token_enc,client_id,client_secret_enc,
 		   scope,user_agent,status,disabled_reason,models_json,synced_at,created_at,updated_at,
-		   models_refreshed_at,subscription_json,subscription_checked_at,proxy_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		   models_refreshed_at,subscription_json,subscription_checked_at,proxy_id,
+		   warmup_status,warmup_started_at,warmup_config)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(email) DO NOTHING`,
 		a.Email, a.Name, a.ProjectID, a.UserProjectID, rtEnc, a.ClientID, csEnc,
 		a.Scope, a.UserAgent, a.Status, a.DisabledReason, a.ModelsJSON, a.SyncedAt, a.CreatedAt, a.UpdatedAt,
-		a.SyncedAt, a.SubscriptionJSON, a.SyncedAt, nullID(a.ProxyID))
+		a.SyncedAt, a.SubscriptionJSON, a.SyncedAt, nullID(a.ProxyID),
+		a.WarmupStatus, a.WarmupStartedAt, a.WarmupConfig)
 	if err != nil {
 		return err
 	}
@@ -118,6 +125,7 @@ func scanAccount(enc Encryptor, row interface{ Scan(...any) error }) (*Account, 
 		&rtEnc, &a.ClientID, &csEnc, &a.Scope, &a.UserAgent, &a.Status, &a.DisabledReason,
 		&a.MaxConcurrency, &a.ModelsJSON, &a.SyncedAt, &a.CreatedAt, &a.UpdatedAt,
 		&a.ModelsRefreshedAt, &a.SubscriptionJSON, &a.SubscriptionCheckedAt, &a.WeeklyQuota, &a.QuotaSummaryJSON, &a.QuotaSummaryAt,
+		&a.WarmupStatus, &a.WarmupStartedAt, &a.WarmupConfig,
 		&a.ProxyID, &proxyEnc, &a.ProxyDisabled, &a.GroupID, &tags); err != nil {
 		return nil, err
 	}
@@ -142,7 +150,8 @@ func scanAccount(enc Encryptor, row interface{ Scan(...any) error }) (*Account, 
 
 const accountCols = `id,email,name,project_id,user_project_id,refresh_token_enc,client_id,
 	client_secret_enc,scope,user_agent,status,disabled_reason,max_concurrency,models_json,synced_at,created_at,updated_at,
-	models_refreshed_at,subscription_json,subscription_checked_at,weekly_quota,quota_summary_json,quota_summary_at,COALESCE(proxy_id,0),
+	models_refreshed_at,subscription_json,subscription_checked_at,weekly_quota,quota_summary_json,quota_summary_at,
+	warmup_status,warmup_started_at,warmup_config,COALESCE(proxy_id,0),
 	COALESCE((SELECT p.url_enc FROM proxies p WHERE p.id = accounts.proxy_id),''),
 	COALESCE((SELECT p.status = 'disabled' FROM proxies p WHERE p.id = accounts.proxy_id),0),COALESCE(group_id,0),
 	(SELECT json_group_array(tag) FROM (SELECT tag FROM account_tags t WHERE t.account_id = accounts.id ORDER BY t.rowid))`

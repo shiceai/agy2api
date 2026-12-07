@@ -14,6 +14,7 @@ import (
 	"github.com/shiceai/agy2api/internal/config"
 	"github.com/shiceai/agy2api/internal/cryptox"
 	"github.com/shiceai/agy2api/internal/mockupstream"
+	"github.com/shiceai/agy2api/internal/pool"
 	"github.com/shiceai/agy2api/internal/store"
 )
 
@@ -49,6 +50,11 @@ func newTestServiceWith(t *testing.T, upstream http.Handler, opts ...func(*confi
 		t.Fatalf("store: %v", err)
 	}
 	t.Cleanup(func() { st.Close() })
+	// 测试里新导入的账号不受养号限制（不压并发、不设请求间隔），免得连续请求互相等；养号自己的测试用 useDefaultWarmup。
+	relaxed := pool.WarmupParams{ObservationDays: 3, InitialConcurrency: 64}
+	if err := st.SetSetting(context.Background(), warmupSetting.key, relaxed.JSON()); err != nil {
+		t.Fatalf("warmup defaults: %v", err)
+	}
 	svc, err := NewService(context.Background(), cfg, st, enc)
 	if err != nil {
 		t.Fatalf("service: %v", err)
