@@ -1,7 +1,7 @@
 import type { Proxy, ProxyChoice } from '@/api/client'
 import { fmtAgo } from '@/lib/utils'
 
-// egressText 是出口的简写，如 203.0.113.9 · JP；还没测试成功过为空串。账号页、选代理的下拉框用。
+// egressText 是出口的简写，如 203.0.113.9 · JP；还没测试成功过为空串。选代理的下拉框用。
 export function egressText(ip: string, country: string): string {
   if (!ip) return ''
   return country ? `${ip} · ${country}` : ip
@@ -31,7 +31,7 @@ export function countryName(code: string): string {
 }
 
 // regionText 是出口地区：国家中文名加城市（没有城市时用地区），如"美国 · New York City"。
-export function regionText(p: Proxy): string {
+export function regionText(p: Pick<Proxy, 'egress_country' | 'egress_region' | 'egress_city'>): string {
   const country = countryName(p.egress_country)
   const place = p.egress_city || p.egress_region
   return [country, place].filter(Boolean).join(' · ')

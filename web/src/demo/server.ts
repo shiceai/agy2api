@@ -494,7 +494,18 @@ function accountView(a: DemoAccount): Account {
     usage: demoUsage(a, now),
     state: demoStates[demoClass(a, now)],
     weekly_quota_on: a.weekly_quota === 'on' || (a.weekly_quota === '' && scheduling.weekly_quota),
-    proxy: p ? { id: p.id, name: p.name, egress_ip: p.egress_ip, egress_country: p.egress_country, check_error: p.check_error, status: p.status } : null,
+    proxy: p
+      ? {
+          id: p.id,
+          name: p.name,
+          egress_ip: p.egress_ip,
+          egress_country: p.egress_country,
+          egress_region: p.egress_region,
+          egress_city: p.egress_city,
+          check_error: p.check_error,
+          status: p.status,
+        }
+      : null,
   }
 }
 function proxyView(p: DemoProxy): Proxy {
