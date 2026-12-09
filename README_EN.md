@@ -58,7 +58,8 @@ APIs (Claude Code, Codex, the OpenAI SDK and others connect directly), and comes
 - **Overview**: today's requests, tokens and cost with the change from yesterday, plus all-time totals that survive the
   cleanup of old records; hourly request, token and latency trends, account pool status and per-account usage, and request
   availability in 15-minute slots
-- **Usage and cost**: per-call details, cost estimated from official API prices; failed requests show whether the error
+- **Usage and cost**: requests, tokens and cost for a time range (today, yesterday, recent days) and filters, with
+  all-time totals; per-call details, cost estimated from official API prices; failed requests show whether the error
   came from the upstream or the gateway itself, carry a request summary and the raw upstream error, and can optionally
   keep the request body for troubleshooting; conversations the upstream
   rejected are blocked locally afterwards

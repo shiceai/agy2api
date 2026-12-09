@@ -5,7 +5,7 @@ import { TrendingDown, TrendingUp } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 
-// 概览的指标卡：浅色色块里的图标和名称、主数字和较昨日的涨跌胶囊，右上是最近 12 个整小时的小趋势线（只看走向，
+// 指标卡（概览、用量页的统计）：浅色色块里的图标和名称、主数字和较昨日的涨跌胶囊，右上是最近 12 个整小时的小趋势线（只看走向，
 // 不带坐标；账号卡换成可用比例的小环形图），底部两格次级信息（见模板里的说明）。
 // 涨跌用描边胶囊（正文色、加粗）、趋势图标和带正负号的百分比，不着红绿：请求、Token、费用变多变少本身没有好坏，
 // 红绿在国内还有"红涨绿跌"的相反读法。手机上卡片窄，小趋势线不显示。
@@ -13,6 +13,8 @@ export interface MetricDetail {
   label: string
   value: string
   tone?: 'good' | 'bad' // 可用为绿、不可用（大于 0 时）为红；其余用正文色
+  // parts 是分段上色的数值（如成功数绿、失败数红），段间用灰色的"/"隔开，有时代替 value 显示；value 仍要给出整格文字。
+  parts?: { text: string; tone?: 'good' | 'bad' }[]
   title?: string // 悬停说明
 }
 export interface MetricDelta {
@@ -243,7 +245,15 @@ const ringFrac = computed(() => (props.ring && props.ring.total ? props.ring.par
           :title="d.title"
         >
           <dt class="shrink-0 truncate text-muted-foreground">{{ d.label }}</dt>
-          <dd :class="['min-w-0 truncate font-semibold tabular-nums @xl/main:text-sm', d.tone && detailTones[d.tone]]">{{ d.value }}</dd>
+          <dd :class="['min-w-0 truncate font-semibold tabular-nums @xl/main:text-sm', d.tone && detailTones[d.tone]]">
+            <template v-if="d.parts">
+              <template v-for="(p, i) in d.parts" :key="i">
+                <span v-if="i" class="font-normal text-muted-foreground"> / </span>
+                <span :class="p.tone && detailTones[p.tone]">{{ p.text }}</span>
+              </template>
+            </template>
+            <template v-else>{{ d.value }}</template>
+          </dd>
         </div>
       </dl>
     </CardContent>
