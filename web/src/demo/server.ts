@@ -329,7 +329,10 @@ function fakeRecord(at: number): UsageRecord {
   const outcome = weighted<'ok' | 'retry' | 'no_account' | 'client_error' | 'server_error' | 'canceled' | 'proxy'>([
     ['ok', 86], ['retry', 6], ['no_account', 3], ['client_error', 2], ['server_error', 1], ['canceled', 1], ['proxy', 1],
   ])
-  const header = between(500, 2400)
+  // 上游响应头一般 0.5～2.4 秒；约 5% 很慢（是平时的 8～16 倍，4～38 秒），等待的三档颜色都能看到。
+  // 从同一个随机值推出，不多抽随机数，其余演示数据不变
+  const base = between(500, 2400)
+  const header = base % 20 === 0 ? base * (8 + (base % 9)) : base
   const total = stream ? header + between(1500, 22000) : header + between(200, 6000)
   const attempts: UsageAttempt[] = []
   const att = (a: DemoAccount, status: number, result: string, extra: Partial<UsageAttempt> = {}): UsageAttempt => ({
