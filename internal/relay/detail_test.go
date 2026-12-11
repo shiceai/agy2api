@@ -58,6 +58,9 @@ func TestUsageDetailOnSuccess(t *testing.T) {
 	if *tm.HeaderMs > *tm.FirstEventMs || *tm.FirstEventMs > *tm.FirstTextMs || *tm.FirstTextMs > rec.LatencyMs {
 		t.Fatalf("时间点应依次递增：header %d event %d text %d total %d", *tm.HeaderMs, *tm.FirstEventMs, *tm.FirstTextMs, rec.LatencyMs)
 	}
+	if tm.ConnReused == nil || tm.ConnMs == nil || tm.SentMs == nil || *tm.SentMs > *tm.HeaderMs {
+		t.Fatalf("应记连接和请求发完的时间，且发完不晚于响应头：%+v", tm)
+	}
 	if tm.UpstreamMs == nil || *tm.UpstreamMs != 42 {
 		t.Fatalf("应记上游 Server-Timing 的处理时长 42ms：%v", tm.UpstreamMs)
 	}

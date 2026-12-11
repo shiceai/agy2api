@@ -83,6 +83,11 @@ func (t *trace) detail(c *call, uerr *store.UsageError, cost *store.UsageCost) j
 	}
 	if c.up != nil {
 		m := c.up.Marks()
+		if conn := c.up.Conn; !conn.SentAt.IsZero() {
+			d.Timings.ConnReused = &conn.Reused
+			d.Timings.ConnMs = ms(conn.Wait)
+			d.Timings.SentMs = offset(t.start, conn.SentAt)
+		}
 		d.Timings.HeaderMs = offset(t.start, c.up.HeaderAt)
 		d.Timings.FirstEventMs = offset(t.start, m.FirstEventAt)
 		d.Timings.FirstTextMs = offset(t.start, m.FirstTextAt)

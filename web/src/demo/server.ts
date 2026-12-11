@@ -329,10 +329,12 @@ function fakeRecord(at: number): UsageRecord {
   const outcome = weighted<'ok' | 'retry' | 'no_account' | 'client_error' | 'server_error' | 'canceled' | 'proxy'>([
     ['ok', 86], ['retry', 6], ['no_account', 3], ['client_error', 2], ['server_error', 1], ['canceled', 1], ['proxy', 1],
   ])
-  // 上游响应头一般 0.5～2.4 秒；约 5% 很慢（是平时的 8～16 倍，4～38 秒），等待的三档颜色都能看到。
-  // 从同一个随机值推出，不多抽随机数，其余演示数据不变
+  // 上游响应头一般 0.5～2.4 秒；约 5% 很慢（是平时的 8～16 倍，4～38 秒），等待的三档颜色都能看到。上游连接多数复用，
+  // 约七分之一新建（经代理握手 250～550 毫秒）。都从同一个随机值推出，不多抽随机数，其余演示数据不变
   const base = between(500, 2400)
   const header = base % 20 === 0 ? base * (8 + (base % 9)) : base
+  const connReused = base % 7 !== 0
+  const connMs = connReused ? 0 : 250 + (base % 300)
   const total = stream ? header + between(1500, 22000) : header + between(200, 6000)
   const attempts: UsageAttempt[] = []
   const att = (a: DemoAccount, status: number, result: string, extra: Partial<UsageAttempt> = {}): UsageAttempt => ({
@@ -399,7 +401,7 @@ function fakeRecord(at: number): UsageRecord {
     status_code: status, stream, first_token_ms: stream && ok ? header + between(20, 400) : null, latency_ms: ok ? total : between(40, 3000),
     created_at: at, client_ip: ip, user_agent: origin.protocol === 'openai_responses' ? 'codex_cli_rs/0.172.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.14' : ua,
     detail: {
-      timings: ok ? { acquire_ms: 0, token_ms: 0, header_ms: header, upstream_ms: total - 30, ...(stream ? { first_event_ms: header + 5, first_text_ms: header + 120 } : {}) } : undefined,
+      timings: ok ? { acquire_ms: 0, token_ms: 0, conn_reused: connReused, conn_ms: connMs, sent_ms: connMs + 2 + (base % 5), header_ms: header, upstream_ms: total - 30, ...(stream ? { first_event_ms: header + 5, first_text_ms: header + 120 } : {}) } : undefined,
       slot: ok ? { in_use: between(1, 3), limit: 15 } : undefined,
       attempts: attempts.length ? attempts : undefined,
       error,

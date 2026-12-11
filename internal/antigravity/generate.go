@@ -53,7 +53,9 @@ type Response struct {
 	Usage *Usage
 	// HeaderAt 是收到上游响应头的时间。
 	HeaderAt time.Time
-	stream   *sseUnwrapper
+	// Conn 是最后那次尝试用的连接：是否复用、取得连接的用时、请求发完的时间。
+	Conn   ConnInfo
+	stream *sseUnwrapper
 	// 非流式在解包时读出；流式见 Marks。
 	responseID string
 	traceID    string
@@ -179,11 +181,20 @@ func (c *Client) Generate(ctx context.Context, proxy, accessToken, userAgent str
 	}
 	// 请求整个写完（HTTP/1 写完请求体、HTTP/2 发出结束标记）才算发到了上游，之前失败的（包括写到一半）上游不会处理。
 	// 基址回退时每个基址的请求都带这个跟踪，任一基址发出去过就算发出（上游可能已经在生成）。
+	// 同时记下用的连接（见 ConnInfo），基址回退时以最后那次尝试为准。跟踪回调可能在 HTTP/2 的写协程里调用，用原子量。
 	var sent atomic.Bool
+	var getAt, gotAt, sentAt atomic.Int64
+	var reused atomic.Bool
 	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { getAt.Store(time.Now().UnixNano()) },
+		GotConn: func(info httptrace.GotConnInfo) {
+			reused.Store(info.Reused)
+			gotAt.Store(time.Now().UnixNano())
+		},
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
 				sent.Store(true)
+				sentAt.Store(time.Now().UnixNano())
 			}
 		},
 	})
@@ -198,8 +209,23 @@ func (c *Client) Generate(ctx context.Context, proxy, accessToken, userAgent str
 	out, err := buildResponse(resp, stream, hideThoughts)
 	if out != nil {
 		out.HeaderAt = headerAt
+		out.Conn.Reused = reused.Load()
+		if get, got := getAt.Load(), gotAt.Load(); get != 0 && got >= get {
+			out.Conn.Wait = time.Duration(got - get)
+		}
+		if t := sentAt.Load(); t != 0 {
+			out.Conn.SentAt = time.Unix(0, t)
+		}
 	}
 	return out, err
+}
+
+// ConnInfo 是一次生成请求用的连接。Reused 表示复用了已有的连接；Wait 是取得连接的用时，新建时含连代理、TLS 握手
+// （经代理时要多几个往返），复用时接近 0；SentAt 是请求整个发完的时间，从它到收到响应头是上游处理加一个往返。
+type ConnInfo struct {
+	Reused bool
+	Wait   time.Duration
+	SentAt time.Time
 }
 
 // hideThoughts 为真时从响应里去掉思考 part（上游不认请求侧的 includeThoughts=false）。

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // closedAddr 返回一个没人监听的本机地址：连上去立即被拒。
@@ -97,5 +98,27 @@ func TestGenerateNotSent(t *testing.T) {
 	cancel()
 	if _, err := NewClient(Options{UpstreamBases: []string{"http://" + closedAddr(t)}}).Generate(ctx, "", "at", "", []byte(`{}`), false, false); err == nil || IsNotSent(err) {
 		t.Fatalf("取消的请求不应算没发出去：%v", err)
+	}
+}
+
+// 生成请求记下用的连接：第一次新建，第二次复用；基址回退时以最后那次尝试为准；都记下请求发完的时间。
+func TestGenerateConn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, `{"response":{"candidates":[]}}`)
+	}))
+	defer srv.Close()
+	c := NewClient(Options{UpstreamBases: []string{"http://" + closedAddr(t), srv.URL}})
+	for i, want := range []bool{false, true} {
+		before := time.Now()
+		resp, err := c.Generate(context.Background(), "", "at", "", []byte(`{}`), false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		conn := resp.Conn
+		if conn.Reused != want || conn.Wait < 0 || conn.SentAt.Before(before) || conn.SentAt.After(resp.HeaderAt) {
+			t.Fatalf("第 %d 次：复用应为 %v，%+v", i+1, want, conn)
+		}
 	}
 }
