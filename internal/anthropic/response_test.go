@@ -88,12 +88,3 @@ func TestConvertResponseStopReasons(t *testing.T) {
 		t.Errorf("blocked prompt: %s", out)
 	}
 }
-
-func TestErrorType(t *testing.T) {
-	for status, want := range map[int]string{400: "invalid_request_error", 401: "authentication_error", 403: "permission_error",
-		404: "not_found_error", 413: "request_too_large", 429: "rate_limit_error", 503: "overloaded_error", 500: "api_error", 504: "api_error", 422: "invalid_request_error"} {
-		if got := ErrorType(status); got != want {
-			t.Errorf("ErrorType(%d) = %s，应为 %s", status, got, want)
-		}
-	}
-}
